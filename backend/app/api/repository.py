@@ -14,6 +14,7 @@ from ..db import get_db
 from ..ingestion import pipeline
 from ..ingestion.errors import IngestError
 from ..ingestion.fetch_github import parse_github_url, validate_ref
+from ..ingestion.zip_safe import validate_zip
 from ..models import Repository, User
 from ..schemas import IngestOut, StatusOut
 
@@ -91,6 +92,12 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
             pipeline.submit(repo_id, github_url=clone_url, ref=ref)
         else:
             zip_path = await _save_upload(upload, repo_id)
+            try:  # validate now: unsafe / corrupt ZIPs get 4xx immediately, not a failed job later
+                validate_zip(zip_path, max_zip_mb=s.MAX_ZIP_MB, max_uncompressed_mb=s.MAX_UNCOMPRESSED_MB,
+                             max_files=s.MAX_FILES)
+            except IngestError:
+                zip_path.unlink(missing_ok=True)
+                raise
             repo = Repository(id=repo_id, owner_id=user.id, source_type="zip", source_ref=upload.filename)
             db.add(repo)
             db.commit()

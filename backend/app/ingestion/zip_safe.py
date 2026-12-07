@@ -27,37 +27,45 @@ def check_magic(path: Path) -> None:
             raise IngestError(415, "file is not a ZIP archive")                       # Z2
 
 
-def safe_extract(zip_path: Path, dest: Path, *, max_zip_mb: int, max_uncompressed_mb: int,
-                 max_files: int) -> tuple[Path, dict[str, int]]:
-    """Extract into dest. Returns (repo_root, skipped_counts). Raises IngestError on unsafe archives."""
+def validate_zip(zip_path: Path, *, max_zip_mb: int, max_uncompressed_mb: int, max_files: int) -> None:
+    """All safety checks without extracting anything. Called in the request, so bad ZIPs get a 4xx at once."""
     if zip_path.stat().st_size > max_zip_mb * MB:
         raise IngestError(413, "zip too large")                                       # Z1
     check_magic(zip_path)
     try:
-        zf = zipfile.ZipFile(zip_path)
-        infos = zf.infolist()
+        with zipfile.ZipFile(zip_path) as zf:
+            infos = zf.infolist()
     except (zipfile.BadZipFile, OSError):
         raise IngestError(400, "corrupt zip")                                         # Z3
+    if not infos:
+        raise IngestError(400, "zip is empty")                                        # Z10
+    if any(i.flag_bits & 0x1 for i in infos):
+        raise IngestError(400, "encrypted zip not supported")                         # Z9
+    if len(infos) > max_files:
+        raise IngestError(400, "too many files in zip")                               # Z8
+    total = sum(i.file_size for i in infos)
+    packed = sum(i.compress_size for i in infos)
+    if total > max_uncompressed_mb * MB or total / max(1, packed) > MAX_RATIO:
+        raise IngestError(400, "zip bomb suspected (size or compression ratio)")      # Z7
+    for i in infos:
+        name = i.filename.replace("\\", "/")
+        if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+            raise IngestError(400, "absolute path in zip")                            # Z5
+        if ".." in name.split("/"):
+            raise IngestError(400, "path traversal in zip")                           # Z4
+
+
+def safe_extract(zip_path: Path, dest: Path, *, max_zip_mb: int, max_uncompressed_mb: int,
+                 max_files: int) -> tuple[Path, dict[str, int]]:
+    """Validate, then extract into dest. Returns (repo_root, skipped_counts)."""
+    validate_zip(zip_path, max_zip_mb=max_zip_mb, max_uncompressed_mb=max_uncompressed_mb, max_files=max_files)
     skipped: dict[str, int] = {}
-
-    with zf:
-        if any(i.flag_bits & 0x1 for i in infos):
-            raise IngestError(400, "encrypted zip not supported")                     # Z9
-        if len(infos) > max_files:
-            raise IngestError(400, "too many files in zip")                           # Z8
-        total = sum(i.file_size for i in infos)
-        packed = sum(i.compress_size for i in infos)
-        if total > max_uncompressed_mb * MB or total / max(1, packed) > MAX_RATIO:
-            raise IngestError(400, "zip bomb suspected (size or compression ratio)")  # Z7
-
+    with zipfile.ZipFile(zip_path) as zf:
+        infos = zf.infolist()
         dest.mkdir(parents=True, exist_ok=True)
         root = dest.resolve()
-        # Validate everything first, so a bad entry leaves nothing behind
-        for i in infos:
-            name = i.filename.replace("\\", "/")
-            if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
-                raise IngestError(400, "absolute path in zip")                        # Z5
-            if not (root / name).resolve().is_relative_to(root):
+        for i in infos:  # defence in depth: resolved path must stay inside dest
+            if not (root / i.filename.replace("\\", "/")).resolve().is_relative_to(root):
                 raise IngestError(400, "path traversal in zip")                       # Z4
 
         for i in infos:
