@@ -64,6 +64,7 @@ def save_edges(db: Session, repo_id: str, edges: list[dict]) -> None:
         db.execute(insert(CodeEdge).values([{**e, "repo_id": repo_id} for e in edges[i:i + 1000]]))
     db.commit()
     load_graph.cache_clear()
+    file_graph.cache_clear()
 
 
 @lru_cache(maxsize=8)
@@ -92,6 +93,53 @@ def callees(repo_id: str, sym: str) -> list[str]:
 
 def imports(repo_id: str, path: str) -> list[str]:
     return _by_kind(load_graph(repo_id), f"file:{path}", "imports", reverse=False)
+
+
+def callers_depth(repo_id: str, sym: str, depth: int = 2) -> dict[str, int]:
+    """Symbols that (transitively) call `path::qualname`, with hop distance."""
+    g = load_graph(repo_id)
+    seen, frontier = {}, [f"sym:{sym}"]
+    for d in range(1, depth + 1):
+        nxt = []
+        for node in frontier:
+            for u in _by_kind(g, node, "calls", reverse=True):
+                if u not in seen and u != f"sym:{sym}":
+                    seen[u] = d
+                    nxt.append(u)
+        frontier = nxt
+    return seen
+
+
+def file_of(node: str) -> str:
+    return node.removeprefix("file:").removeprefix("sym:").split("::")[0]
+
+
+@lru_cache(maxsize=8)
+def file_graph(repo_id: str) -> nx.DiGraph:
+    """File-level dependency graph: A -> B when A imports B or a symbol in A calls/inherits one in B."""
+    g, fg = load_graph(repo_id), nx.DiGraph()
+    for u, v, d in g.edges(data=True):
+        kind = d.get("kind")
+        if kind in {"imports", "calls", "inherits"}:
+            a, b = file_of(u), file_of(v)
+            if a != b:
+                kinds = fg.get_edge_data(a, b, {}).get("kinds", set())
+                fg.add_edge(a, b, kinds=kinds | {kind})
+    return fg
+
+
+def file_path_between(repo_id: str, srcs: set[str], dsts: set[str], max_hops: int = 3) -> list[str] | None:
+    """Shortest file-level dependency path from any of `srcs` to any of `dsts` within max_hops edges."""
+    fg = file_graph(repo_id)
+    best = None
+    for s in srcs:
+        if s not in fg:
+            continue
+        lengths = nx.single_source_shortest_path(fg, s, cutoff=max_hops)
+        for t in dsts:
+            if t in lengths and t != s and (best is None or len(lengths[t]) < len(best)):
+                best = lengths[t]
+    return best
 
 
 def dependents(repo_id: str, path: str, depth: int = 2) -> dict[str, int]:

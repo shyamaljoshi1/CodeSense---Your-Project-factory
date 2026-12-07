@@ -93,6 +93,7 @@ class IngestOut(BaseModel):
 
 class StatusOut(BaseModel):
     repo_id: str
+    name: str | None = None            # project name: one ingested repository = one project
     status: str
     stage: str
     progress: float
@@ -112,6 +113,7 @@ class ChatIn(BaseModel):
     repo_id: str
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=8, ge=1, le=20)
+    conversation_id: str | None = None   # continue a saved chat; omitted -> a new conversation is created
 
     @field_validator("question")
     @classmethod
@@ -128,6 +130,38 @@ class ChatOut(BaseModel):
     trace: list[dict[str, Any]]
     abstained: bool
     intent: str | None = None
+    conversation_id: str | None = None
+    message_id: int | None = None
+
+
+# ---------- Projects / conversations ----------
+class ProjectRenameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class ConversationIn(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+
+
+class ConversationOut(BaseModel):
+    id: str
+    repo_id: str
+    title: str
+    created_at: Any
+    updated_at: Any
+    message_count: int = 0
+
+
+class MessageOut(BaseModel):
+    id: int
+    role: str
+    content: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: Any
+
+
+class ConversationDetailOut(ConversationOut):
+    messages: list[MessageOut]
 
 
 AnalyzeMode = Literal["architecture_consistency", "log_rca", "security", "impact"]
@@ -138,13 +172,14 @@ class AnalyzeIn(BaseModel):
     mode: AnalyzeMode
     target: str | None = Field(default=None, max_length=500)          # impact: "path::symbol"
     artefact_ref: str | None = Field(default=None, max_length=1000)   # architecture_consistency
-    log_text: str | None = Field(default=None, max_length=50_000)     # log_rca (edge case N5)
+    log_text: str | None = Field(default=None, max_length=2_000_000)  # log_rca: last 50 KB analysed (N5)
 
 
 class Finding(BaseModel):
     title: str
     detail: str
     severity: str | None = None
+    status: str | None = None          # architecture: mapped | confirmed | not_found | undocumented | unmapped
     citations: list[Citation] = Field(default_factory=list)
 
 
@@ -166,6 +201,8 @@ class GenerateTestsOut(BaseModel):
     test_code: str
     assumptions: list[str]
     citations: list[Citation]
+    cases: list[dict[str, Any]] = Field(default_factory=list)
+    removed_unsafe: list[str] = Field(default_factory=list)
     syntax_valid: bool
     review_required: bool = True
     executed: bool = False

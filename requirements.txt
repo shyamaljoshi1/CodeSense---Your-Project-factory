@@ -34,7 +34,3 @@ bandit>=1.7
 # UI + eval
 streamlit>=1.36
 requests>=2.32
-
-# Tests
-pytest>=8.2
-httpx>=0.27

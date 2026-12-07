@@ -26,6 +26,7 @@ def init_db() -> None:
     with engine.begin() as conn:  # columns added after the first deploy (no Alembic)
         conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS detail text"))
         conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS chunks_indexed integer DEFAULT 0"))
+        conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS name varchar(200)"))
     _check_embed_dim()
 
 

@@ -98,6 +98,26 @@ def facts_to_text(f: ImageFacts) -> str:
     return "\n".join(parts)
 
 
+def extract_one(path: Path, context: str = "") -> tuple[ImageFacts, str]:
+    """On-demand extraction for a single image (e.g. /analyze on an image the ingest cap skipped).
+    Returns (facts, sha256). Raises ValueError if the image cannot be read or the answer is not valid JSON,
+    LLMUnavailable / LLMBadRequest if Gemini cannot be reached."""
+    s = get_settings()
+    if not s.VISION_ENABLED or not s.LLM_API_KEY or s.LLM_API_KEY.startswith("your-"):
+        raise ValueError("vision disabled (VISION_ENABLED=false or GEMINI_API_KEY not set)")
+    if path.suffix.lower() not in RASTER:
+        raise ValueError("only PNG/JPG/WEBP images can be sent to the vision model")
+    loaded = _load_image(path, s.VISION_MAX_SIDE)
+    if not loaded:
+        raise ValueError("image unreadable or too small")
+    data, mime = loaded
+    try:
+        facts = ImageFacts.model_validate(vision_json(VISION_PROMPT, data, mime, context[:1500]))
+    except ValidationError as e:
+        raise ValueError(f"vision JSON invalid: {str(e)[:120]}")
+    return facts, hashlib.sha256(data).hexdigest()
+
+
 DIAGRAM_HINT = re.compile(r"arch|diagram|flow|design|overview|erd|schema|sequence|uml|component|topology|"
                           r"pipeline|infra|deploy|screenshot|screen|ui|dashboard|model", re.I)
 SKIP_HINT = re.compile(r"logo|icon|badge|favicon|avatar|banner|emoji|sponsor|shield|button|social|photo", re.I)

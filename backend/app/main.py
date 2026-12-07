@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .api import analyze, chat, repository, tests_gen
+from .api import analyze, chat, conversations, repository, tests_gen
 from .auth import routes as auth_routes
 from .config import get_settings
 from .db import init_db
@@ -86,5 +86,6 @@ def health():
 app.include_router(auth_routes.router)
 app.include_router(repository.router)
 app.include_router(chat.router)
+app.include_router(conversations.router)
 app.include_router(analyze.router)
 app.include_router(tests_gen.router)

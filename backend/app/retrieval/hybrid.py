@@ -9,6 +9,9 @@ from ..indexing import store
 from ..indexing.embedder import embed_query
 from ..models import Chunk
 
+TEST_PATH = re.compile(r"(^|/)(tests?|testing)(/|$)|(^|/)test_[^/]*$|_test\.\w+$|\.(spec|test)\.[jt]sx?$")
+TEST_QUERY = re.compile(r"\btests?\b|\btesting\b|\bfixtures?\b|\bpytest\b|\bcoverage\b", re.I)
+TEST_WEIGHT = 0.6
 IDENT = re.compile(r"`([^`]+)`|\b([a-z]+_[a-z0-9_]+|[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+)\b")
 
 
@@ -40,6 +43,9 @@ def hybrid_search(db: Session, repo_id: str, query: str, k: int = 8, modality: s
     dense = store.dense_search(db, repo_id, embed_query(query), 30, modality, path_prefix)
     keyword = store.keyword_search(db, repo_id, query, 30, modality, path_prefix)
     fused = rrf([dense, keyword])
+    if not TEST_QUERY.search(query):        # tests mention everything: prefer implementation unless asked
+        fused = sorted(((c, s * (TEST_WEIGHT if TEST_PATH.search(c.path) else 1.0)) for c, s in fused),
+                       key=lambda x: x[1], reverse=True)
     # Symbol boost (edge case C5): exact identifiers in the question go to rank 0
     pinned: list[tuple[Chunk, float]] = []
     for m in IDENT.finditer(query):

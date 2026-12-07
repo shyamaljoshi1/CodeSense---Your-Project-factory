@@ -26,3 +26,5 @@ def generate_tests(body: GenerateTestsIn, db: Session = Depends(get_db), user: U
         raise HTTPException(503, "LLM provider unavailable, try again shortly")
     except LLMBadRequest:
         raise HTTPException(502, "LLM request rejected: check LLM_MODEL / GEMINI_API_KEY")
+    except ValueError as e:                                                           # unparseable LLM JSON
+        raise HTTPException(502, f"LLM returned invalid output: {str(e)[:120]}")

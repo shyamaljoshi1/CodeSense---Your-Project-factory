@@ -16,7 +16,7 @@ from ..ingestion.errors import IngestError
 from ..ingestion.fetch_github import parse_github_url, validate_ref
 from ..ingestion.zip_safe import validate_zip
 from ..models import Repository, User
-from ..schemas import IngestOut, StatusOut
+from ..schemas import IngestOut, ProjectRenameIn, StatusOut
 
 router = APIRouter(prefix="/api/repository", tags=["repository"])
 MB = 1024 * 1024
@@ -33,6 +33,12 @@ INGEST_OPENAPI = {"requestBody": {"required": True, "content": {
         "file": {"type": "string", "format": "binary", "description": "Repository .zip"},
         "github_url": {"type": "string"}, "ref": {"type": "string"}}}},
 }}}
+
+
+def project_name(source: str, ref: str | None = None) -> str:
+    """One ingested repository = one project. github.com/owner/repo(.git) -> 'repo'; 'my-app.zip' -> 'my-app'."""
+    base = source.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").removesuffix(".zip").removesuffix(".ZIP")
+    return (base or "project")[:150] + (f" @ {ref}" if ref else "")
 
 
 async def _save_upload(upload: UploadFile, repo_id: str) -> Path:
@@ -86,7 +92,8 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
         if github_url:
             clone_url, url_ref = parse_github_url(github_url)
             ref = validate_ref(ref or url_ref)
-            repo = Repository(id=repo_id, owner_id=user.id, source_type="github", source_ref=clone_url, ref=ref)
+            repo = Repository(id=repo_id, owner_id=user.id, source_type="github", source_ref=clone_url, ref=ref,
+                              name=project_name(clone_url, ref))
             db.add(repo)
             db.commit()
             pipeline.submit(repo_id, github_url=clone_url, ref=ref)
@@ -98,7 +105,8 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
             except IngestError:
                 zip_path.unlink(missing_ok=True)
                 raise
-            repo = Repository(id=repo_id, owner_id=user.id, source_type="zip", source_ref=upload.filename)
+            repo = Repository(id=repo_id, owner_id=user.id, source_type="zip", source_ref=upload.filename,
+                              name=project_name(upload.filename or "upload.zip"))
             db.add(repo)
             db.commit()
             pipeline.submit(repo_id, zip_path=zip_path)
@@ -110,7 +118,7 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
 @router.get("/{repo_id}/status", response_model=StatusOut)
 def get_status(repo_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     r = get_owned_repo(repo_id, db, user)
-    return StatusOut(repo_id=r.id, status=r.status, stage=r.stage, progress=r.progress, detail=r.detail,
+    return StatusOut(repo_id=r.id, name=r.name or project_name(r.source_ref, r.ref), status=r.status, stage=r.stage, progress=r.progress, detail=r.detail,
                      chunks_indexed=r.chunks_indexed or 0, source_type=r.source_type,
                      source_ref=r.source_ref, branch=r.ref, commit_sha=r.commit_sha, counts_by_type=r.counts or {},
                      skipped=r.skipped or {}, errors=r.errors or [])
@@ -122,3 +130,47 @@ def list_repos(db: Session = Depends(get_db), user: User = Depends(get_current_u
     rows = db.scalars(select(Repository).where(Repository.owner_id == user.id)
                       .order_by(Repository.created_at.desc())).all()
     return [get_status(r.id, db, user) for r in rows]
+
+
+@router.patch("/{repo_id}", response_model=StatusOut)
+def rename_project(repo_id: str, body: ProjectRenameIn, db: Session = Depends(get_db),
+                   user: User = Depends(get_current_user)):
+    r = get_owned_repo(repo_id, db, user)
+    r.name = body.name.strip()
+    db.commit()
+    return get_status(r.id, db, user)
+
+
+# ---------------- Images (UI picker for cross-modal analysis + thumbnails) ----------------
+RASTER_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+
+@router.get("/{repo_id}/images")
+def list_images(repo_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Image chunks of the repository with the vision facts extracted so far (kind, summary, components)."""
+    from ..agent import tools
+    r = get_owned_repo(repo_id, db, user)
+    out = []
+    for c in tools.tool_list_images(db, r.id, k=500):
+        facts = tools.get_image_facts(db, r.id, c) or {}
+        out.append({"path": c.path, "kind": facts.get("kind"), "summary": facts.get("summary"),
+                    "components": len(facts.get("components", [])), "edges": len(facts.get("edges", [])),
+                    "has_facts": bool(facts), "referenced_from": (c.extra or {}).get("referenced_from", [])})
+    return out
+
+
+@router.get("/{repo_id}/image")
+def get_image(repo_id: str, path: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Raw bytes of a raster image in the repository (path-confined; SVG is never served: edge case F15)."""
+    from fastapi.responses import Response
+
+    from ..agent import tools
+    r = get_owned_repo(repo_id, db, user)
+    mime = RASTER_MIME.get(Path(path).suffix.lower())
+    if not mime:
+        raise HTTPException(415, "only PNG/JPG/WEBP images are served")
+    try:
+        fp = tools.safe_path(tools.repo_root(db, r.id), path)
+    except ValueError:
+        raise HTTPException(404, "image not found")
+    return Response(fp.read_bytes(), media_type=mime, headers={"X-Content-Type-Options": "nosniff"})
