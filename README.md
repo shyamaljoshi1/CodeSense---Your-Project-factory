@@ -9,80 +9,20 @@ Build an AI assistant that ingests a public GitHub repository (by URL or ZIP) an
 - expose 5 REST APIs behind login, resist prompt injection, and abstain when evidence is missing
 - include an evaluation of **≥15 questions** with recorded metrics
 
-## Architecture
+## Workflow
 ```mermaid
-flowchart TB
-    subgraph CLIENT["Client"]
-        UI["Streamlit UI<br/>login · ingest · chat · analyze · tests"]
-        SW["Swagger UI<br/>/docs"]
-        EVAL["Evaluation<br/>eval/run_eval.py · pytest"]
-    end
-
-    subgraph API["FastAPI backend · Uvicorn · Pydantic"]
-        AUTH["Auth<br/>PyJWT tokens · pwdlib Argon2 hashes"]
-        EP["REST API<br/>/ingest · /status · /chat · /analyze · /generate-tests"]
-    end
-
-    subgraph ING["Ingestion pipeline · background thread"]
-        GH["GitHub fetch<br/>git clone --depth 1"]
-        ZIP["ZIP upload<br/>zipfile · safe validate + extract"]
-        DET["File detector<br/>extension + content rules · skip-list"]
-        subgraph PARSE["Parsers"]
-            PY["Python ast<br/>functions · classes · methods"]
-            MD["Regex heading splitter<br/>Markdown · RST"]
-            PDF["PyMuPDF<br/>one chunk per PDF page"]
-            SP["PyYAML · xml.etree · regex<br/>OpenAPI · config · SQL · logs · test reports"]
-            IMG["Pillow resize<br/>+ Gemini vision → JSON facts"]
-        end
-    end
-
-    subgraph IDX["Indexing"]
-        EMB["sentence-transformers<br/>bge-small-en-v1.5 · 384-d · local CPU"]
-        TOK["Code-aware tokenizer<br/>camelCase · snake_case split"]
-        GB["Code graph builder<br/>imports · calls · inherits"]
-    end
-
-    subgraph DB["Neon serverless Postgres · SQLAlchemy + psycopg"]
-        CH[("chunks<br/>pgvector HNSW + tsvector GIN")]
-        CE[("code_edges")]
-        IF[("image_facts")]
-        US[("users · repositories · token_denylist")]
-    end
-
-    subgraph AG["Agentic RAG · plain Python loop"]
-        RT["Router<br/>classifies the question"]
-        TL["Read-only tools<br/>hybrid_search · find_symbol · callers<br/>dependents · read_lines"]
-        HY["Hybrid retrieval<br/>pgvector + full-text → RRF"]
-        NX["Graph traversal<br/>NetworkX"]
-        SY["Answer synthesis<br/>evidence-only, cites [n]"]
-        VF["Verifier + guardrails<br/>citation check · abstain<br/>injection flag · secret scrub"]
-    end
-
-    GEM["Google Gemini API · openai SDK<br/>gemini-2.5-flash-lite router<br/>gemini-2.5-flash answers + vision"]
-
-    UI & SW & EVAL -->|"HTTP + Bearer JWT"| AUTH
-    AUTH --> EP
-    AUTH --- US
-    EP -->|"GitHub URL"| GH
-    EP -->|".zip"| ZIP
-    GH & ZIP --> DET
-    DET --> PY & MD & PDF & SP & IMG
-    IMG -.->|"image + prompt"| GEM
-    PY & MD & PDF & SP & IMG --> EMB & TOK
-    PY --> GB
-    EMB & TOK --> CH
-    GB --> CE
-    IMG --> IF
-    EP -->|"question"| RT
-    RT --> TL
-    TL --> HY
-    TL --> NX
-    HY --> CH
-    NX --> CE
-    TL -->|"numbered evidence"| SY
-    SY --> VF
-    VF -->|"answer · citations · trace"| EP
-    RT & SY -.-> GEM
+flowchart LR
+    UI["Streamlit"] --> API["FastAPI + JWT"]
+    API --> F["Fetch<br/>git clone / safe unzip"]
+    F --> P["Parse + chunk<br/>ast · headings · PyMuPDF · windows"]
+    P --> I["Images<br/>Gemini vision → JSON text"]
+    P & I --> E["Embed<br/>bge-small-en-v1.5"]
+    E --> DB[("Neon Postgres<br/>pgvector + full-text + code graph")]
+    API --> R["Retrieve<br/>vector + keyword → RRF"]
+    R --> DB
+    R --> A["Agent<br/>route → tools → evidence"]
+    A --> L["Gemini answer<br/>cites [n]"]
+    L --> V["Verify / abstain"] --> UI
 ```
 
 1. **Ingest:** fetch the repo, skip junk and secrets, and parse each file. Python: `ast` (one chunk per function or class, with line numbers). Markdown: heading sections. PDF: PyMuPDF pages. Other files: small parsers.
