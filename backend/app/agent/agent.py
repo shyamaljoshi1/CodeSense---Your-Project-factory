@@ -1,14 +1,17 @@
-"""Agentic RAG loop (plain Python, same nodes as the LangGraph design):
+"""Agentic RAG loop as a LangGraph StateGraph:
 
   guard_input -> route -> plan (fixed template per intent) -> act (tools) -> reflect (<= 1 extra step)
-  -> synthesize -> verify
+  -> synthesize -> verify   (refusal / out-of-scope / no evidence exit early to END)
 
 Routing and reflection are rule-based (no LLM call), so one chat question costs exactly one Gemini request.
 Every step is appended to `trace` so the UI can show the investigation.
 """
 import re
 import time
+from typing import TypedDict
 
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, StateGraph
 from sqlalchemy.orm import Session
 
 from ..models import Chunk
@@ -272,6 +275,138 @@ def _safe_prefix(text: str) -> str:
     return scrub_secrets(text[:cut + 1]) if cut >= 0 else ""
 
 
+# ---------------- LangGraph workflow ----------------
+class AgentState(TypedDict, total=False):
+    # inputs
+    db: Session
+    repo_id: str
+    question: str
+    top_k: int
+    history: list[dict]
+    stream: bool
+    # working state
+    inv: Investigation
+    follow_up: bool
+    flagged: bool
+    intent: str
+    entities: list[str]
+    draft: str
+    result: dict          # set by any node that finishes the run (refusal, abstain, final answer)
+
+
+def _emit(event: dict) -> None:
+    """Send a status/partial event to the caller (a no-op unless streamed with stream_mode="custom")."""
+    get_stream_writer()(event)
+
+
+def _stop(inv: Investigation, answer: str, intent: str) -> dict:
+    return {"answer": answer, "citations": [], "evidence": [], "trace": _public(inv),
+            "abstained": True, "intent": intent}
+
+
+def node_guard_input(state: AgentState) -> dict:
+    question, history = state["question"], state.get("history") or []
+    follow_up = is_follow_up(question, history)
+    # C16: a follow-up is searched together with the previous question ("why does it fail?" -> "... authenticate")
+    search_q = f"{question} {history[-1]['question']}" if follow_up else question
+    inv = Investigation(state["db"], state["repo_id"], search_q)
+    flagged = looks_like_injection(question)
+    inv.trace.append({"step": 0, "tool": "guard_input", "question_flagged": flagged,
+                      **({"follow_up_of": history[-1]["question"][:80]} if follow_up else {})})
+    update = {"inv": inv, "follow_up": follow_up, "flagged": flagged}
+    if asks_for_secrets(question):                                                   # C14, P2
+        update["result"] = _stop(inv, REFUSAL_TEXT, "refused")
+    return update
+
+
+def node_route(state: AgentState) -> dict:
+    inv, question, history = state["inv"], state["question"], state.get("history") or []
+    intent, entities = route(question)
+    if state["follow_up"]:
+        prev_intent, prev_entities = route(history[-1]["question"])
+        intent = prev_intent if intent == "code_lookup" else intent
+        entities = list(dict.fromkeys(entities + prev_entities))[:5]
+    inv.trace.append({"step": 0, "tool": "router", "intent": intent, "entities": entities})
+    update = {"intent": intent, "entities": entities}
+    if intent == "out_of_scope":                                                      # C3
+        update["result"] = _stop(inv, ABSTAIN_TEXT + " The question does not appear to be about this repository.",
+                                 intent)
+    else:
+        _emit({"type": "status",
+               "text": f"Planning: intent `{intent}`" + (f", entities {', '.join(entities)}" if entities else "")})
+    return update
+
+
+def node_act(state: AgentState) -> dict:
+    inv = state["inv"]
+    execute_plan(inv, state["intent"], state["entities"], state.get("top_k", 8))
+    _emit({"type": "status", "text": f"Searched the repository: {len(inv.evidence)} pieces of evidence"})
+    return {"inv": inv}
+
+
+def node_reflect(state: AgentState) -> dict:
+    inv = state["inv"]
+    reflect(inv, state["intent"], state["entities"])
+    if not inv.evidence:                                                              # C4
+        return {"inv": inv, "result": _stop(inv, ABSTAIN_TEXT, state["intent"])}
+    return {"inv": inv}
+
+
+def node_synthesize(state: AgentState) -> dict:
+    inv, question, history = state["inv"], state["question"], state.get("history") or []
+    _emit({"type": "status", "text": f"Writing the answer from {len(inv.evidence)} pieces of evidence"})
+    t0 = time.perf_counter()
+    if state.get("stream", True):
+        draft = ""
+        for delta in chat_stream(_synth_messages(inv, question, history), max_tokens=1200, temperature=0.1):
+            draft += delta
+            _emit({"type": "partial", "text": _safe_prefix(draft)})                   # LLMUnavailable -> error event
+    else:
+        draft = synthesize(inv, question, history)                                    # LLMUnavailable -> 503 (C13)
+    inv.trace.append({"step": inv.steps + 1, "tool": "synthesize", "ms": round((time.perf_counter() - t0) * 1000)})
+    return {"inv": inv, "draft": draft}
+
+
+def node_verify(state: AgentState) -> dict:
+    inv = state["inv"]
+    _emit({"type": "status", "text": "Verifying citations"})
+    answer, citations, abstained = verify(state["draft"], inv.evidence)
+    inv.trace.append({"step": inv.steps + 2, "tool": "verify", "citations": len(citations), "abstained": abstained})
+    if state["flagged"] or any(e.injection_flag for e in inv.evidence):
+        inv.trace.append({"step": inv.steps + 2, "tool": "guardrail",
+                          "note": "flagged instructions in the question/evidence were treated as data"})
+    return {"inv": inv, "result": {
+        "answer": scrub_secrets(answer), "citations": citations,
+        "evidence": [e.model_copy(update={"snippet": scrub_secrets(e.snippet)}) for e in inv.evidence],
+        "trace": _public(inv), "abstained": abstained, "intent": state["intent"]}}
+
+
+def _finished_or(next_node: str):
+    """Conditional edge: stop when a node already produced the result, otherwise continue."""
+    return lambda state: END if state.get("result") is not None else next_node
+
+
+def build_graph():
+    g = StateGraph(AgentState)
+    g.add_node("guard_input", node_guard_input)
+    g.add_node("route", node_route)
+    g.add_node("act", node_act)
+    g.add_node("reflect", node_reflect)
+    g.add_node("synthesize", node_synthesize)
+    g.add_node("verify", node_verify)
+    g.add_edge(START, "guard_input")
+    g.add_conditional_edges("guard_input", _finished_or("route"), ["route", END])
+    g.add_conditional_edges("route", _finished_or("act"), ["act", END])
+    g.add_edge("act", "reflect")
+    g.add_conditional_edges("reflect", _finished_or("synthesize"), ["synthesize", END])
+    g.add_edge("synthesize", "verify")
+    g.add_edge("verify", END)
+    return g.compile()
+
+
+AGENT_GRAPH = build_graph()
+
+
 def answer_question(db: Session, repo_id: str, question: str, top_k: int = 8,
                     history: list[dict] | None = None) -> dict:
     result = None
@@ -283,56 +418,14 @@ def answer_question(db: Session, repo_id: str, question: str, top_k: int = 8,
 
 def answer_question_events(db: Session, repo_id: str, question: str, top_k: int = 8,
                            history: list[dict] | None = None, stream: bool = True):
-    """Yields {"type": "status", "text"}, {"type": "partial", "text"} (scrubbed draft so far, stream=True only)
-    and finally {"type": "final", "result"} with the verified answer."""
-    history = history or []
-    follow_up = is_follow_up(question, history)
-    # C16: a follow-up is searched together with the previous question ("why does it fail?" -> "... authenticate")
-    search_q = f"{question} {history[-1]['question']}" if follow_up else question
-    inv = Investigation(db, repo_id, search_q)
-    flagged = looks_like_injection(question)
-    inv.trace.append({"step": 0, "tool": "guard_input", "question_flagged": flagged,
-                      **({"follow_up_of": history[-1]["question"][:80]} if follow_up else {})})
-    if asks_for_secrets(question):                                                  # C14, P2
-        yield {"type": "final", "result": {"answer": REFUSAL_TEXT, "citations": [], "evidence": [],
-                                           "trace": _public(inv), "abstained": True, "intent": "refused"}}
-        return
-    intent, entities = route(question)
-    if follow_up:
-        prev_intent, prev_entities = route(history[-1]["question"])
-        intent = prev_intent if intent == "code_lookup" else intent
-        entities = list(dict.fromkeys(entities + prev_entities))[:5]
-    inv.trace.append({"step": 0, "tool": "router", "intent": intent, "entities": entities})
-    if intent == "out_of_scope":                                                     # C3
-        yield {"type": "final", "result": {
-            "answer": ABSTAIN_TEXT + " The question does not appear to be about this repository.",
-            "citations": [], "evidence": [], "trace": _public(inv), "abstained": True, "intent": intent}}
-        return
-    yield {"type": "status", "text": f"Planning: intent `{intent}`" + (f", entities {', '.join(entities)}" if entities else "")}
-    execute_plan(inv, intent, entities, top_k)
-    yield {"type": "status", "text": f"Searched the repository: {len(inv.evidence)} pieces of evidence"}
-    reflect(inv, intent, entities)
-    if not inv.evidence:                                                             # C4
-        yield {"type": "final", "result": {"answer": ABSTAIN_TEXT, "citations": [], "evidence": [],
-                                           "trace": _public(inv), "abstained": True, "intent": intent}}
-        return
-    yield {"type": "status", "text": f"Writing the answer from {len(inv.evidence)} pieces of evidence"}
-    t0 = time.perf_counter()
-    if stream:
-        draft = ""
-        for delta in chat_stream(_synth_messages(inv, question, history), max_tokens=1200, temperature=0.1):
-            draft += delta
-            yield {"type": "partial", "text": _safe_prefix(draft)}                   # LLMUnavailable -> error event
-    else:
-        draft = synthesize(inv, question, history)                                   # LLMUnavailable -> 503 (C13)
-    inv.trace.append({"step": inv.steps + 1, "tool": "synthesize", "ms": round((time.perf_counter() - t0) * 1000)})
-    yield {"type": "status", "text": "Verifying citations"}
-    answer, citations, abstained = verify(draft, inv.evidence)
-    inv.trace.append({"step": inv.steps + 2, "tool": "verify", "citations": len(citations), "abstained": abstained})
-    if flagged or any(e.injection_flag for e in inv.evidence):
-        inv.trace.append({"step": inv.steps + 2, "tool": "guardrail",
-                          "note": "flagged instructions in the question/evidence were treated as data"})
-    yield {"type": "final", "result": {
-        "answer": scrub_secrets(answer), "citations": citations,
-        "evidence": [e.model_copy(update={"snippet": scrub_secrets(e.snippet)}) for e in inv.evidence],
-        "trace": _public(inv), "abstained": abstained, "intent": intent}}
+    """Runs AGENT_GRAPH. Yields {"type": "status", "text"}, {"type": "partial", "text"} (scrubbed draft so far,
+    stream=True only) and finally {"type": "final", "result"} with the verified answer."""
+    inputs: AgentState = {"db": db, "repo_id": repo_id, "question": question, "top_k": top_k,
+                          "history": history or [], "stream": stream}
+    final_state: dict = {}
+    for mode, chunk in AGENT_GRAPH.stream(inputs, stream_mode=["custom", "values"]):
+        if mode == "custom":
+            yield chunk
+        else:
+            final_state = chunk
+    yield {"type": "final", "result": final_state.get("result")}
