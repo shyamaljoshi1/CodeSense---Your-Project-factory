@@ -1,0 +1,168 @@
+"""Shared contracts (frozen at 0:15): Chunk, Citation, and request/response models."""
+from enum import Enum
+from typing import Any, Literal
+
+from pydantic import BaseModel, EmailStr, Field, field_validator
+
+
+class Modality(str, Enum):
+    code = "code"
+    doc = "doc"
+    config = "config"
+    pdf = "pdf"
+    image = "image"
+    openapi = "openapi"
+    sql = "sql"
+    log = "log"
+    test_report = "test_report"
+
+
+class ChunkIn(BaseModel):
+    """What every parser returns. `id` and `search_text` are filled by the indexer."""
+    path: str
+    modality: Modality
+    text: str
+    language: str | None = None
+    symbol: str | None = None
+    symbol_type: str | None = None
+    start_line: int | None = None
+    end_line: int | None = None
+    page: int | None = None
+    image_ref: str | None = None
+    heading: str | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class Citation(BaseModel):
+    id: int
+    path: str
+    modality: Modality
+    start_line: int | None = None
+    end_line: int | None = None
+    symbol: str | None = None
+    page: int | None = None
+    image_ref: str | None = None
+
+    def label(self) -> str:
+        if self.modality == Modality.image:
+            return f"img:{self.image_ref or self.path}"
+        if self.page:
+            return f"{self.path}#p{self.page}"
+        if self.start_line:
+            return f"{self.path}:L{self.start_line}-L{self.end_line}"
+        return self.path
+
+
+class Evidence(BaseModel):
+    id: int
+    chunk_id: str
+    citation: Citation
+    snippet: str
+    score: float = 0.0
+    source_tool: str = "hybrid_search"
+    injection_flag: bool = False
+
+
+# ---------- Auth ----------
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=10, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def lower(cls, v: str) -> str:  # edge case A12
+        return v.lower()
+
+
+class UserOut(BaseModel):
+    id: int
+    email: str
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
+
+# ---------- Repository ----------
+class IngestOut(BaseModel):
+    repo_id: str
+    status: str
+
+
+class StatusOut(BaseModel):
+    repo_id: str
+    status: str
+    stage: str
+    progress: float
+    source_type: str
+    source_ref: str
+    commit_sha: str | None
+    counts_by_type: dict[str, int]
+    skipped: dict[str, int]
+    errors: list[dict[str, Any]]
+
+
+# ---------- Chat / Analyze / Tests ----------
+class ChatIn(BaseModel):
+    repo_id: str
+    question: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=8, ge=1, le=20)
+
+    @field_validator("question")
+    @classmethod
+    def not_blank(cls, v: str) -> str:  # edge case C1
+        if not v.strip():
+            raise ValueError("question must not be blank")
+        return v.strip()
+
+
+class ChatOut(BaseModel):
+    answer: str
+    citations: list[Citation]
+    evidence: list[Evidence]
+    trace: list[dict[str, Any]]
+    abstained: bool
+    intent: str | None = None
+
+
+AnalyzeMode = Literal["architecture_consistency", "log_rca", "security", "impact"]
+
+
+class AnalyzeIn(BaseModel):
+    repo_id: str
+    mode: AnalyzeMode
+    target: str | None = Field(default=None, max_length=500)          # impact: "path::symbol"
+    artefact_ref: str | None = Field(default=None, max_length=1000)   # architecture_consistency
+    log_text: str | None = Field(default=None, max_length=50_000)     # log_rca (edge case N5)
+
+
+class Finding(BaseModel):
+    title: str
+    detail: str
+    severity: str | None = None
+    citations: list[Citation] = Field(default_factory=list)
+
+
+class AnalyzeOut(BaseModel):
+    mode: str
+    summary: str
+    findings: list[Finding]
+    trace: list[dict[str, Any]]
+
+
+class GenerateTestsIn(BaseModel):
+    repo_id: str
+    target: str = Field(min_length=3, max_length=500, description="path::symbol")
+    framework: Literal["pytest"] = "pytest"
+
+
+class GenerateTestsOut(BaseModel):
+    target_behaviour: str
+    test_code: str
+    assumptions: list[str]
+    citations: list[Citation]
+    syntax_valid: bool
+    review_required: bool = True
+    executed: bool = False

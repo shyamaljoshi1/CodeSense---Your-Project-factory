@@ -1,0 +1,70 @@
+"""Application settings, read from environment / .env (never hardcode secrets)."""
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PLACEHOLDER_SECRETS = {"", "change-me", "change-me-to-a-long-random-string"}
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    DATABASE_URL: str = ""  # Neon connection string (postgresql://...?sslmode=require)
+
+    JWT_SECRET: str = ""
+    JWT_EXPIRE_MINUTES: int = 30
+    JWT_LEEWAY_S: int = 30
+
+    # Google Gemini through its OpenAI-compatible endpoint (the openai SDK works unchanged)
+    LLM_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    LLM_API_KEY: str = ""                      # Gemini API key from Google AI Studio
+    LLM_MODEL: str = "gemini-2.5-flash"        # answers, analysis, test generation
+    LLM_FAST_MODEL: str = "gemini-2.5-flash-lite"  # router
+    VLM_MODEL: str = "gemini-2.5-flash"        # image parsing (diagrams, screenshots)
+    LLM_TIMEOUT_S: int = 60
+
+    EMBED_MODEL: str = "BAAI/bge-small-en-v1.5"
+    EMBED_DIM: int = 384
+    RERANKER_ENABLED: bool = False
+    RERANKER_MODEL: str = "BAAI/bge-reranker-base"
+
+    DATA_DIR: Path = Path("./data")
+    MAX_ZIP_MB: int = 200
+    MAX_UNCOMPRESSED_MB: int = 1000
+    MAX_FILES: int = 20000
+    MAX_FILE_MB: int = 5
+    MAX_IMAGES_VLM: int = 25                   # keep low on the Gemini free tier (requests/minute limits)
+    VISION_MAX_SIDE: int = 1600
+    CLONE_TIMEOUT_S: int = 180
+
+    CORS_ORIGINS: str = "http://localhost:8501"
+
+    @property
+    def sqlalchemy_url(self) -> str:
+        """Accept the Neon string as copied (postgresql://... or postgres://...) and use the psycopg 3 driver."""
+        url = self.DATABASE_URL.strip()
+        for prefix in ("postgres://", "postgresql://"):
+            if url.startswith(prefix):
+                return "postgresql+psycopg://" + url[len(prefix):]
+        return url
+
+    @property
+    def repos_dir(self) -> Path:
+        return self.DATA_DIR / "repos"
+
+    @property
+    def uploads_dir(self) -> Path:
+        return self.DATA_DIR / "uploads"
+
+    def assert_secure(self) -> None:
+        """Edge case A10: refuse to start with a missing/placeholder JWT secret."""
+        if self.JWT_SECRET in PLACEHOLDER_SECRETS or len(self.JWT_SECRET) < 32:
+            raise RuntimeError("JWT_SECRET is missing, a placeholder, or shorter than 32 chars. Set it in .env")
+        if not self.DATABASE_URL or "your-neon" in self.DATABASE_URL:
+            raise RuntimeError("DATABASE_URL is not set. Paste your Neon connection string into .env")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

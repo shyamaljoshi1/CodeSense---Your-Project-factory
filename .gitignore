@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+#docs
+docs/
+
+
+
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Runtime data (cloned third-party repos, uploads, caches)
+data/
+
+# Eval raw runs are committed; temp files are not
+eval/results/*.tmp
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Generated fixture archives (rebuild with scripts/make_fixtures.py)
+eval/fixtures/*.zip

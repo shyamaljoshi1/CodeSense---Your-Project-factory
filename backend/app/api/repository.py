@@ -1,0 +1,116 @@
+"""POST /api/repository/ingest (GitHub URL as JSON or form, or ZIP upload) and GET .../status."""
+from pathlib import Path
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from starlette.datastructures import UploadFile
+
+from ..auth.deps import get_current_user, get_owned_repo
+from ..config import get_settings
+from ..db import get_db
+from ..ingestion import pipeline
+from ..ingestion.errors import IngestError
+from ..ingestion.fetch_github import parse_github_url, validate_ref
+from ..models import Repository, User
+from ..schemas import IngestOut, StatusOut
+
+router = APIRouter(prefix="/api/repository", tags=["repository"])
+MB = 1024 * 1024
+
+
+class IngestUrlIn(BaseModel):
+    github_url: str = Field(max_length=500)
+    ref: str | None = Field(default=None, max_length=200)
+
+
+INGEST_OPENAPI = {"requestBody": {"required": True, "content": {
+    "application/json": {"schema": IngestUrlIn.model_json_schema()},
+    "multipart/form-data": {"schema": {"type": "object", "properties": {
+        "file": {"type": "string", "format": "binary", "description": "Repository .zip"},
+        "github_url": {"type": "string"}, "ref": {"type": "string"}}}},
+}}}
+
+
+async def _save_upload(upload: UploadFile, repo_id: str) -> Path:
+    s = get_settings()
+    if not (upload.filename or "").lower().endswith(".zip"):
+        raise IngestError(415, "only .zip uploads are supported")
+    dest = s.uploads_dir / f"{repo_id}.zip"
+    written = 0
+    with open(dest, "wb") as out:
+        while block := await upload.read(1 << 20):
+            written += len(block)
+            if written > s.MAX_ZIP_MB * MB:                                          # Z1 (streamed)
+                out.close()
+                dest.unlink(missing_ok=True)
+                raise IngestError(413, f"zip larger than {s.MAX_ZIP_MB} MB")
+            out.write(block)
+    return dest
+
+
+@router.post("/ingest", response_model=IngestOut, status_code=status.HTTP_202_ACCEPTED,
+             openapi_extra=INGEST_OPENAPI)
+async def ingest(request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    s = get_settings()
+    ctype = request.headers.get("content-type", "")
+    if int(request.headers.get("content-length") or 0) > (s.MAX_ZIP_MB + 1) * MB:
+        raise HTTPException(413, f"upload larger than {s.MAX_ZIP_MB} MB")
+    github_url = ref = None
+    upload: UploadFile | None = None
+    try:
+        if ctype.startswith("application/json"):
+            body = IngestUrlIn.model_validate(await request.json())
+            github_url, ref = body.github_url, body.ref
+        elif ctype.startswith("multipart/form-data"):
+            form = await request.form()
+            f = form.get("file")
+            upload = f if isinstance(f, UploadFile) and f.filename else None
+            github_url = (form.get("github_url") or None) if isinstance(form.get("github_url"), str) else None
+            ref = form.get("ref") if isinstance(form.get("ref"), str) else None
+        else:
+            raise HTTPException(415, "use application/json or multipart/form-data")
+    except ValidationError as e:
+        raise HTTPException(422, e.errors())
+    except ValueError:
+        raise HTTPException(400, "malformed request body")
+
+    if bool(github_url) == bool(upload):                                              # G10
+        raise HTTPException(400, "provide exactly one of github_url or file")
+
+    repo_id = str(uuid.uuid4())
+    try:
+        if github_url:
+            clone_url, url_ref = parse_github_url(github_url)
+            ref = validate_ref(ref or url_ref)
+            repo = Repository(id=repo_id, owner_id=user.id, source_type="github", source_ref=clone_url, ref=ref)
+            db.add(repo)
+            db.commit()
+            pipeline.submit(repo_id, github_url=clone_url, ref=ref)
+        else:
+            zip_path = await _save_upload(upload, repo_id)
+            repo = Repository(id=repo_id, owner_id=user.id, source_type="zip", source_ref=upload.filename)
+            db.add(repo)
+            db.commit()
+            pipeline.submit(repo_id, zip_path=zip_path)
+    except IngestError as e:
+        raise HTTPException(e.status_code, e.message)
+    return IngestOut(repo_id=repo_id, status="queued")
+
+
+@router.get("/{repo_id}/status", response_model=StatusOut)
+def get_status(repo_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    r = get_owned_repo(repo_id, db, user)
+    return StatusOut(repo_id=r.id, status=r.status, stage=r.stage, progress=r.progress, source_type=r.source_type,
+                     source_ref=r.source_ref, commit_sha=r.commit_sha, counts_by_type=r.counts or {},
+                     skipped=r.skipped or {}, errors=r.errors or [])
+
+
+@router.get("", response_model=list[StatusOut])
+def list_repos(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Supporting endpoint for the UI: the current user's repositories."""
+    rows = db.scalars(select(Repository).where(Repository.owner_id == user.id)
+                      .order_by(Repository.created_at.desc())).all()
+    return [get_status(r.id, db, user) for r in rows]
