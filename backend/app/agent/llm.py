@@ -1,6 +1,7 @@
 """Gemini through its OpenAI-compatible endpoint (openai SDK). Retries with backoff + timeout (edge case C13)."""
 import base64
 import json
+import logging
 import time
 from functools import lru_cache
 
@@ -8,9 +9,15 @@ from openai import APIStatusError, OpenAI
 
 from ..config import get_settings
 
+log = logging.getLogger(__name__)
+
 
 class LLMUnavailable(Exception):
     pass
+
+
+class LLMRateLimited(LLMUnavailable):
+    """429 after all attempts: the caller should stop sending requests for a while."""
 
 
 class LLMBadRequest(Exception):
@@ -24,28 +31,37 @@ def _client() -> OpenAI:
 
 
 def chat(messages: list[dict], *, fast: bool = False, json_mode: bool = False, model: str | None = None,
-         max_tokens: int = 1200, temperature: float = 0.1) -> str:
+         max_tokens: int = 1200, temperature: float = 0.1, attempts: int = 3) -> str:
+    """Up to 3 attempts. 429/5xx: back off and retry. Timeout/connection error: retry once on the fast
+    model (a hanging model rarely recovers within seconds), so the user waits ~2x timeout at most."""
     s = get_settings()
-    kwargs = {"model": model or (s.LLM_FAST_MODEL if fast else s.LLM_MODEL), "messages": messages,
-              "temperature": temperature, "max_tokens": max_tokens}
+    current = model or (s.LLM_FAST_MODEL if fast else s.LLM_MODEL)
+    kwargs = {"messages": messages, "temperature": temperature,
+              "max_tokens": max_tokens + 2048}  # thinking models spend part of the budget on reasoning
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
-    last = None
-    for attempt, wait in enumerate((2, 8, 20)):  # Gemini free tier is per-minute rate limited
+    last, timeouts = None, 0
+    waits = (2, 8, 20)[:max(1, attempts)]
+    for attempt, wait in enumerate(waits):  # Gemini free tier is per-minute rate limited
         try:
-            r = _client().chat.completions.create(**kwargs)
+            r = _client().chat.completions.create(model=current, **kwargs)
             return r.choices[0].message.content or ""
         except APIStatusError as e:
             if 400 <= e.status_code < 500 and e.status_code != 429:
-                raise LLMBadRequest(f"{e.status_code}: {str(e)[:300]}")
+                raise LLMBadRequest(f"{e.status_code} from {current}: {str(e)[:300]}")
             last = e
-            if attempt < 2:
-                time.sleep(wait)
-            continue
         except Exception as e:  # timeout / connection
-            last = e
-            if attempt < 2:
-                time.sleep(wait)
+            last, timeouts = e, timeouts + 1
+            if timeouts >= 2:
+                break
+            if current != s.LLM_FAST_MODEL:
+                log.warning("LLM %s timed out; falling back to %s", current, s.LLM_FAST_MODEL)
+                current = s.LLM_FAST_MODEL
+                continue
+        if attempt < len(waits) - 1:
+            time.sleep(wait)
+    if isinstance(last, APIStatusError) and last.status_code == 429:
+        raise LLMRateLimited(f"429 too many requests from {current}")
     raise LLMUnavailable(str(last))
 
 
@@ -69,4 +85,4 @@ def vision_json(prompt: str, image_bytes: bytes, mime: str, context: str = "") -
     content = [{"type": "text", "text": prompt + (f"\n\nContext from the repository docs (untrusted):\n{context}" if context else "")},
                {"type": "image_url", "image_url": {"url": data_uri}}]
     return chat_json([{"role": "user", "content": content}], model=get_settings().VLM_MODEL,
-                     max_tokens=1500, temperature=0)
+                     max_tokens=1500, temperature=0, attempts=1)  # ingestion never waits on retries

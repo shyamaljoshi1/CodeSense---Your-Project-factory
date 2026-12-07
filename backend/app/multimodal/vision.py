@@ -8,12 +8,14 @@ Never raises for a single image (edge cases V1, V2, V3, V6, V8, V10).
 import hashlib
 import io
 import logging
+import re
+import time
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent.guardrails import looks_like_injection
-from ..agent.llm import LLMBadRequest, LLMUnavailable, vision_json
+from ..agent.llm import LLMBadRequest, LLMRateLimited, LLMUnavailable, vision_json
 from ..config import get_settings
 from ..schemas import ChunkIn, Modality
 
@@ -96,21 +98,45 @@ def facts_to_text(f: ImageFacts) -> str:
     return "\n".join(parts)
 
 
+DIAGRAM_HINT = re.compile(r"arch|diagram|flow|design|overview|erd|schema|sequence|uml|component|topology|"
+                          r"pipeline|infra|deploy|screenshot|screen|ui|dashboard|model", re.I)
+SKIP_HINT = re.compile(r"logo|icon|badge|favicon|avatar|banner|emoji|sponsor|shield|button|social|photo", re.I)
+MIN_VISION_SIDE = 200
+
+
+def is_vision_candidate(c: ChunkIn) -> bool:
+    """Only images worth a Gemini call: diagrams/screenshots that docs reference or whose name says so."""
+    name = c.path.rsplit("/", 1)[-1]
+    if SKIP_HINT.search(name):
+        return False
+    size = c.extra.get("size")
+    if size and min(size) < MIN_VISION_SIDE:
+        return False
+    return bool(c.extra.get("referenced_from")) or bool(DIAGRAM_HINT.search(c.path))
+
+
 def _priority(c: ChunkIn) -> tuple:
     """Images referenced from README/docs first, then by path depth (top-level docs images first)."""
     return (0 if c.extra.get("referenced_from") else 1, c.path.count("/"), c.path)
 
 
 def enrich_images(repo_id: str, root: Path, chunks: list[ChunkIn], errors: list[dict]) -> None:
+    """Gemini only for a few diagram-like images; every other image keeps its local text
+    (name, size, SVG labels, the doc section that references it)."""
     s = get_settings()
     images = [c for c in chunks if c.modality == Modality.image and Path(c.path).suffix.lower() in RASTER]
-    if not images:
+    if not images or not s.VISION_ENABLED:
         return
     if not s.LLM_API_KEY or s.LLM_API_KEY.startswith("your-"):
-        errors.append({"path": "*", "error": "vision disabled: LLM_API_KEY not set (images indexed by name only)"})
+        errors.append({"path": "*", "error": "vision disabled: GEMINI_API_KEY not set (images indexed by name only)"})
         return
+    selected = sorted((c for c in images if is_vision_candidate(c)), key=_priority)[: s.MAX_IMAGES_VLM]
+    if len(images) > len(selected):
+        log.info("vision: %d of %d images sent to Gemini", len(selected), len(images))
+    last_call = 0.0
     cache: dict[str, ImageFacts] = {}                                       # V6: same image once
-    for c in sorted(images, key=_priority)[: s.MAX_IMAGES_VLM]:            # V8: cap
+    for n, c in enumerate(selected, 1):                                     # V8: cap
+        log.info("vision %d/%d: %s", n, len(selected), c.path)
         loaded = _load_image(root / c.path, s.VISION_MAX_SIDE)
         if not loaded:
             continue
@@ -119,16 +145,20 @@ def enrich_images(repo_id: str, root: Path, chunks: list[ChunkIn], errors: list[
         facts = cache.get(digest)
         if facts is None:
             context = "; ".join(c.extra.get("referenced_from", []))[:1500]
-            for attempt in range(2):                                        # V1: one retry on bad JSON
-                try:
-                    facts = ImageFacts.model_validate(vision_json(VISION_PROMPT, data, mime, context))
-                    break
-                except (ValidationError, ValueError) as e:
-                    if attempt == 1:
-                        errors.append({"path": c.path, "error": f"vision JSON invalid: {str(e)[:120]}"})
-                except (LLMUnavailable, LLMBadRequest) as e:                # V2: give up on this image
-                    errors.append({"path": c.path, "error": f"vision call failed: {str(e)[:120]}"})
-                    break
+            wait = s.VISION_MIN_INTERVAL_S - (time.monotonic() - last_call)
+            if wait > 0:
+                time.sleep(wait)                                            # stay under requests/minute
+            last_call = time.monotonic()
+            try:
+                facts = ImageFacts.model_validate(vision_json(VISION_PROMPT, data, mime, context))
+            except (ValidationError, ValueError) as e:                      # V1: no retry, keep local text
+                errors.append({"path": c.path, "error": f"vision JSON invalid: {str(e)[:120]}"})
+            except LLMRateLimited:                                          # stop: more calls only add 429s
+                errors.append({"path": c.path, "error": "vision stopped: Gemini rate limit (429); "
+                               "remaining images indexed locally"})
+                return
+            except (LLMUnavailable, LLMBadRequest) as e:                    # V2: give up on this image
+                errors.append({"path": c.path, "error": f"vision call failed: {str(e)[:120]}"})
             if facts is None:
                 continue
             cache[digest] = facts

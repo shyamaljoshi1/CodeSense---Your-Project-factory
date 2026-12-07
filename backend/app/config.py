@@ -1,7 +1,9 @@
 """Application settings, read from environment / .env (never hardcode secrets)."""
+import os
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDER_SECRETS = {"", "change-me", "change-me-to-a-long-random-string"}
@@ -18,13 +20,17 @@ class Settings(BaseSettings):
 
     # Google Gemini through its OpenAI-compatible endpoint (the openai SDK works unchanged)
     LLM_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    LLM_API_KEY: str = ""                      # Gemini API key from Google AI Studio
-    LLM_MODEL: str = "gemini-2.5-flash"        # answers, analysis, test generation
-    LLM_FAST_MODEL: str = "gemini-2.5-flash-lite"  # router
-    VLM_MODEL: str = "gemini-2.5-flash"        # image parsing (diagrams, screenshots)
+    # Gemini API key from Google AI Studio (.env: GEMINI_API_KEY; LLM_API_KEY also accepted)
+    LLM_API_KEY: str = Field(default="", validation_alias=AliasChoices("GEMINI_API_KEY", "LLM_API_KEY"))
+    # Hugging Face token: optional, avoids anonymous rate limits when downloading the embedding model
+    HF_TOKEN: str = ""
+    LLM_MODEL: str = "gemini-3-flash-preview"        # answers, analysis, test generation
+    LLM_FAST_MODEL: str = "gemini-flash-lite-latest"  # router
+    VLM_MODEL: str = "gemini-3-flash-preview"        # image parsing (diagrams, screenshots)
     LLM_TIMEOUT_S: int = 60
 
     EMBED_MODEL: str = "BAAI/bge-small-en-v1.5"
+    EMBED_MAX_TOKENS: int = 256                # model input cap: 256 is ~2x faster than 512 on CPU
     EMBED_DIM: int = 384
     RERANKER_ENABLED: bool = False
     RERANKER_MODEL: str = "BAAI/bge-reranker-base"
@@ -34,7 +40,9 @@ class Settings(BaseSettings):
     MAX_UNCOMPRESSED_MB: int = 1000
     MAX_FILES: int = 20000
     MAX_FILE_MB: int = 5
-    MAX_IMAGES_VLM: int = 25                   # keep low on the Gemini free tier (requests/minute limits)
+    VISION_ENABLED: bool = True                # False: images indexed locally only (name, size, SVG text, doc context)
+    MAX_IMAGES_VLM: int = 5                    # Gemini calls per ingest: diagram-like images only (free-tier limits)
+    VISION_MIN_INTERVAL_S: float = 6.0         # space vision calls (~10 requests/minute)
     VISION_MAX_SIDE: int = 1600
     CLONE_TIMEOUT_S: int = 180
 
@@ -67,4 +75,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    s = Settings()
+    if s.HF_TOKEN and not os.environ.get("HF_TOKEN"):
+        os.environ["HF_TOKEN"] = s.HF_TOKEN  # read by huggingface_hub / sentence-transformers
+    return s

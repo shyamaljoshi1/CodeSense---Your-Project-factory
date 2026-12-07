@@ -2,6 +2,7 @@
 
 Plain Python (LangGraph optional). Every step is appended to `trace` so the UI can show the investigation.
 """
+import re
 import time
 
 from sqlalchemy.orm import Session
@@ -10,8 +11,8 @@ from ..models import Chunk
 from ..schemas import Citation, Evidence, Modality
 from . import tools
 from .guardrails import looks_like_injection, scrub_secrets, wrap_untrusted
-from .llm import LLMUnavailable, chat, chat_json
-from .prompts import ABSTAIN_TEXT, ROUTER, SYSTEM_ANSWER, evidence_block
+from .llm import LLMUnavailable, chat
+from .prompts import ABSTAIN_TEXT, SYSTEM_ANSWER, evidence_block
 from .verifier import verify
 
 INTENTS = {"code_lookup", "flow_explain", "dependency_impact", "cross_modal", "log_investigation",
@@ -63,14 +64,33 @@ class Investigation:
             return []
 
 
+INTENT_RULES = [  # first match wins; checked on the lower-cased question
+    ("log_investigation", r"\b(log|logs|stack ?trace|traceback|exception|error|crash|failing|failed|root cause|rca)\b"),
+    ("security", r"\b(secur|vulnerab|inject|xss|csrf|secret|password|auth[a-z]*|token|unsafe|cve|owasp)"),
+    ("test_gen", r"\b(write|generate|create|add)\b.*\btests?\b|\bunit tests?\b|\btest cases?\b"),
+    ("cross_modal", r"\b(diagram|image|picture|screenshot|figure|png|jpg|architecture drawing|erd)\b"),
+    ("dependency_impact", r"\b(impact|affect|break|depend|who calls|callers?|used by|change|rename|remove|refactor)\b"),
+    ("flow_explain", r"\b(how does|how do|flow|walk ?through|explain|what happens|sequence|lifecycle|step)\b"),
+]
+WORD = re.compile(r"`([^`]{2,80})`|([A-Za-z_][\w./-]*[\w])")
+
+
+def _is_identifier(w: str) -> bool:
+    """Code-like words: snake_case, dotted.names, file.ext, or an inner capital (camelCase, URLSafeSerializer)."""
+    return len(w) > 2 and ("_" in w or "." in w or "/" in w or any(ch.isupper() for ch in w[1:]))
+
+
 def route(question: str) -> tuple[str, list[str]]:
-    try:
-        out = chat_json([{"role": "system", "content": ROUTER}, {"role": "user", "content": question}],
-                        fast=True, max_tokens=150, temperature=0)
-        intent = out.get("intent", "code_lookup")
-        return (intent if intent in INTENTS else "code_lookup"), [str(e) for e in out.get("entities", [])][:5]
-    except Exception:
-        return "code_lookup", []                                          # C9 fallback
+    """Local, rule-based routing: no Gemini call (saves one request per question; free-tier limits).
+    No match -> code_lookup; out-of-scope questions abstain later because retrieval finds no evidence."""
+    q = question.lower()
+    intent = next((name for name, pat in INTENT_RULES if re.search(pat, q)), "code_lookup")
+    entities = []
+    for m in WORD.finditer(question):
+        ent = m.group(1) or m.group(2)
+        if (m.group(1) or _is_identifier(ent)) and ent not in entities:
+            entities.append(ent)
+    return intent, entities[:5]
 
 
 def execute_plan(inv: Investigation, intent: str, entities: list[str], top_k: int) -> None:

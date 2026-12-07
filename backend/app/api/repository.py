@@ -110,8 +110,9 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
 @router.get("/{repo_id}/status", response_model=StatusOut)
 def get_status(repo_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     r = get_owned_repo(repo_id, db, user)
-    return StatusOut(repo_id=r.id, status=r.status, stage=r.stage, progress=r.progress, source_type=r.source_type,
-                     source_ref=r.source_ref, commit_sha=r.commit_sha, counts_by_type=r.counts or {},
+    return StatusOut(repo_id=r.id, status=r.status, stage=r.stage, progress=r.progress, detail=r.detail,
+                     chunks_indexed=r.chunks_indexed or 0, source_type=r.source_type,
+                     source_ref=r.source_ref, branch=r.ref, commit_sha=r.commit_sha, counts_by_type=r.counts or {},
                      skipped=r.skipped or {}, errors=r.errors or [])
 
 

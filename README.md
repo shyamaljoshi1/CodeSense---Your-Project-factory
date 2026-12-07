@@ -47,12 +47,12 @@ py -3.12 -m venv .venv
 pip install -r requirements.txt
 
 # 3. Configure: copy .env.example to .env (Windows: copy, macOS/Linux: cp), then set
-#    DATABASE_URL (Neon), LLM_API_KEY (Gemini), JWT_SECRET
+#    DATABASE_URL (Neon), GEMINI_API_KEY, HF_TOKEN (optional), JWT_SECRET
 copy .env.example .env
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # use the output as JWT_SECRET
 
 # 4. Run the backend (creates tables in Neon) → http://localhost:8000/docs
-uvicorn backend.app.main:app --reload --port 8000
+uvicorn backend.app.main:app --reload --reload-dir backend --port 8000
 
 # 5. Run the UI (in a second terminal) → http://localhost:8501
 streamlit run frontend/streamlit_app.py

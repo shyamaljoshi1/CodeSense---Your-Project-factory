@@ -21,4 +21,4 @@ def chat(body: ChatIn, db: Session = Depends(get_db), user: User = Depends(get_c
     except LLMUnavailable:
         raise HTTPException(503, "LLM provider unavailable, try again shortly")
     except LLMBadRequest:
-        raise HTTPException(502, "LLM request rejected: check LLM_MODEL / LLM_API_KEY")       # C13
+        raise HTTPException(502, "LLM request rejected: check LLM_MODEL / GEMINI_API_KEY")       # C13

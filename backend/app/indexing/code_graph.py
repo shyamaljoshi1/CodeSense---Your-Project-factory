@@ -61,7 +61,7 @@ def build_edges(chunks: list[ChunkIn]) -> list[dict]:
 
 def save_edges(db: Session, repo_id: str, edges: list[dict]) -> None:
     for i in range(0, len(edges), 1000):
-        db.execute(insert(CodeEdge), [{**e, "repo_id": repo_id} for e in edges[i:i + 1000]])
+        db.execute(insert(CodeEdge).values([{**e, "repo_id": repo_id} for e in edges[i:i + 1000]]))
     db.commit()
     load_graph.cache_clear()
 

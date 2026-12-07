@@ -1,6 +1,5 @@
 """Minimal CodeSense UI: login, ingest, status, chat with evidence + agent trace, analyze, tests."""
 import os
-import time
 
 import requests
 import streamlit as st
@@ -25,7 +24,7 @@ with st.sidebar:
     st.title("CodeSense")
     if not st.session_state.get("token"):
         email = st.text_input("Email")
-        pw = st.text_input("Password", type="password")
+        pw = st.text_input("Password (min 10 characters)", type="password")
         c1, c2 = st.columns(2)
         if c1.button("Login"):
             r = api("POST", "/api/auth/login", data={"username": email, "password": pw})
@@ -36,8 +35,10 @@ with st.sidebar:
                 st.error(r.json().get("detail"))
         if c2.button("Register"):
             r = api("POST", "/api/auth/register", json={"email": email, "password": pw})
-            if r is not None:
-                st.success("Registered, now log in") if r.ok else st.error(r.json().get("detail"))
+            if r is not None and r.ok:
+                st.success("Registered, now log in")
+            elif r is not None:
+                st.error(r.json().get("detail"))
         st.stop()
 
     if st.button("Logout"):
@@ -46,33 +47,83 @@ with st.sidebar:
         st.rerun()
 
     st.subheader("Ingest repository")
-    url = st.text_input("Public GitHub URL")
+    url = st.text_input("Public GitHub URL", placeholder="https://github.com/owner/repo")
+    branch = st.text_input("Branch / tag (optional)", placeholder="default branch if empty")
     up = st.file_uploader("…or upload a ZIP", type=["zip"])
     if st.button("Ingest"):
         if up is not None:
             r = api("POST", "/api/repository/ingest", files={"file": (up.name, up.getvalue(), "application/zip")})
+        elif not url.strip():
+            st.warning("Enter a GitHub URL or upload a ZIP")
+            r = None
         else:
-            r = api("POST", "/api/repository/ingest", json={"github_url": url})
-        if r is not None:
-            st.success(r.json()) if r.ok else st.error(r.json().get("detail"))
+            body = {"github_url": url.strip()}
+            if branch.strip():
+                body["ref"] = branch.strip()
+            r = api("POST", "/api/repository/ingest", json=body)
+        if r is not None and r.ok:
+            st.success(f"Queued: {r.json()['repo_id']}")
+        elif r is not None:
+            st.error(r.json().get("detail"))
 
     r = api("GET", "/api/repository")
     repos = r.json() if r is not None and r.ok else []
-    labels = {f"{x['source_ref'].split('/')[-1]} · {x['status']} · {x['repo_id'][:8]}": x for x in repos}
+    labels = {f"{x['source_ref'].split('/')[-1]}{'@' + x['branch'] if x.get('branch') else ''} · {x['status']} · {x['repo_id'][:8]}": x
+              for x in repos}
     choice = st.selectbox("Repository", list(labels)) if labels else None
     repo = labels.get(choice) if choice else None
     if repo:
-        st.progress(min(1.0, repo["progress"]), text=f"{repo['stage']} ({repo['status']})")
-        st.caption(f"commit: {repo['commit_sha']}")
-        with st.expander("Counts / skipped / errors"):
-            st.json({"counts": repo["counts_by_type"], "skipped": repo["skipped"], "errors": repo["errors"][:20]})
-        if repo["status"] in {"queued", "running"} and st.button("Refresh"):
-            time.sleep(0.5)
-            st.rerun()
+        st.caption(f"{repo['status']} · {repo['chunks_indexed']} chunks stored")
 
 if not repo:
     st.info("Ingest or select a repository in the sidebar.")
     st.stop()
+
+STAGES = ["fetching", "detecting", "parsing", "vision", "embedding", "graphing"]
+STAGE_LABEL = {"fetching": "Fetch", "detecting": "Scan", "parsing": "Parse", "vision": "Images",
+               "embedding": "Embed + store", "graphing": "Graph"}
+RUNNING = {"queued", "running"}
+
+
+def render_status(x: dict) -> None:
+    name = x["source_ref"].rstrip("/").split("/")[-1] + (f" @ {x['branch']}" if x.get("branch") else "")
+    icon = {"ready": "✅", "ready_partial": "⚠️", "failed": "❌"}.get(x["status"], "⏳")
+    st.markdown(f"#### {icon} {name} · `{x['status']}`")
+    pct = min(1.0, max(0.0, x["progress"]))
+    st.progress(pct, text=f"{pct:.0%} · {x['stage']}")
+    cur = STAGES.index(x["stage"]) if x["stage"] in STAGES else (len(STAGES) if x["status"] in {"ready", "ready_partial"} else -1)
+    cols = st.columns(len(STAGES))
+    for i, stg in enumerate(STAGES):
+        mark = "✅" if i < cur else ("🔄" if i == cur and x["status"] in RUNNING else ("❌" if i == cur else "⬜"))
+        cols[i].markdown(f"{mark} {STAGE_LABEL[stg]}")
+    if x.get("detail"):
+        (st.error if x["status"] == "failed" else st.caption)(x["detail"])
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Files", sum(x["counts_by_type"].values()))
+    c2.metric("Chunks stored", x["chunks_indexed"])
+    c3.metric("Warnings", len(x["errors"]))
+    with st.expander("Details: files by type / skipped / warnings"):
+        st.json({"commit": x["commit_sha"], "files_by_type": x["counts_by_type"], "skipped": x["skipped"],
+                 "warnings": x["errors"][:50]})
+
+
+@st.fragment(run_every=2)
+def live_status(repo_id: str) -> None:
+    r = api("GET", f"/api/repository/{repo_id}/status")
+    if r is None or not r.ok:
+        st.warning("Could not load status")
+        return
+    x = r.json()
+    render_status(x)
+    if x["status"] not in RUNNING:
+        st.rerun(scope="app")  # job finished: reload the whole page (sidebar label, tabs)
+
+
+if repo["status"] in RUNNING:
+    live_status(repo["repo_id"])
+    st.stop()
+with st.expander("Ingestion status", expanded=repo["status"] == "failed"):
+    render_status(repo)
 
 
 def show_evidence(evidence, citations=None):

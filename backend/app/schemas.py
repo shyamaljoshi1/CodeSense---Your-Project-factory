@@ -96,8 +96,11 @@ class StatusOut(BaseModel):
     status: str
     stage: str
     progress: float
+    detail: str | None = None
+    chunks_indexed: int = 0
     source_type: str
     source_ref: str
+    branch: str | None = None
     commit_sha: str | None
     counts_by_type: dict[str, int]
     skipped: dict[str, int]

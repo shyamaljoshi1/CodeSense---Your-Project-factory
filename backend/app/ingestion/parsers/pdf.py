@@ -7,10 +7,10 @@ MAX_CHARS = 6000
 
 
 def parse(path: Path, rel: str) -> list[ChunkIn]:
-    import fitz  # PyMuPDF
+    import pymupdf  # PyMuPDF
 
     chunks = []
-    with fitz.open(path) as doc:
+    with pymupdf.open(path) as doc:
         if doc.needs_pass:
             return []  # encrypted: pipeline records it as skipped
         for i, page in enumerate(doc, 1):

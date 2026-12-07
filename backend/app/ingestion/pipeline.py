@@ -1,6 +1,7 @@
 """Background ingestion job: fetch -> detect -> parse -> (vision) -> embed/index -> graph -> ready."""
 import logging
 import shutil
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -34,7 +35,8 @@ def mark_interrupted_jobs() -> None:
     with SessionLocal() as db:
         db.execute(update(Repository)
                    .where(Repository.status.in_(["queued", "running"]))
-                   .values(status="failed", errors=[{"error": "interrupted by server restart, re-ingest"}]))
+                   .values(status="failed", stage="failed", detail="interrupted by server restart: ingest again",
+                           errors=[{"error": "interrupted by server restart, re-ingest"}]))
         db.commit()
 
 
@@ -85,14 +87,63 @@ def _attach_image_context(chunks: list[ChunkIn]) -> None:
                 c.text += "\nReferenced from: " + "; ".join(ctx[:5])
 
 
+# Overall progress = stage start + stage share * fraction of the stage done
+STAGES = {"fetching": (0.00, 0.05), "detecting": (0.05, 0.02), "parsing": (0.07, 0.13),
+          "vision": (0.20, 0.05), "embedding": (0.25, 0.70), "graphing": (0.95, 0.05)}
+
+
+class Reporter:
+    """Writes stage/progress/detail to the repositories row (throttled) and logs every step."""
+
+    def __init__(self, repo_id: str):
+        self.repo_id, self.short = repo_id, repo_id[:8]
+        self.t0 = self.stage_t0 = time.monotonic()
+        self._last_write = 0.0
+        self.stage = "queued"
+
+    def start(self, stage: str, detail: str, **fields) -> None:
+        if self.stage in STAGES:
+            log.info("[%s] %s finished in %.1fs", self.short, self.stage, time.monotonic() - self.stage_t0)
+        self.stage, self.stage_t0 = stage, time.monotonic()
+        log.info("[%s] %s: %s", self.short, stage, detail)
+        self._write(force=True, stage=stage, progress=STAGES[stage][0], detail=detail, **fields)
+
+    def step(self, fraction: float, detail: str, force: bool = False, **fields) -> None:
+        base, share = STAGES[self.stage]
+        if self._write(force=force, progress=round(base + share * min(1.0, fraction), 3), detail=detail, **fields):
+            log.info("[%s] %s: %s", self.short, self.stage, detail)
+
+    def _write(self, force: bool, **fields) -> bool:
+        now = time.monotonic()
+        if not force and now - self._last_write < 2.0:   # Neon is a network hop away: at most one write / 2 s
+            return False
+        self._last_write = now
+        _update(self.repo_id, **fields)
+        return True
+
+    def elapsed(self) -> str:
+        sec = int(time.monotonic() - self.t0)
+        return f"{sec // 60}m {sec % 60:02d}s"
+
+
+def _eta(done: int, total: int, started: float) -> str:
+    rate = done / max(1e-6, time.monotonic() - started)
+    left = (total - done) / rate if rate > 0 else 0
+    return f"{rate:.1f}/s, ~{int(left // 60)}m {int(left % 60):02d}s left"
+
+
 def _run(repo_id: str, github_url: str | None, ref: str | None, zip_path: Path | None) -> None:
     s = get_settings()
     errors: list[dict] = []
+    rep = Reporter(repo_id)
     try:
-        _update(repo_id, status="running", stage="fetching", progress=0.0)
+        _update(repo_id, status="running", chunks_indexed=0)
+        source = f"{github_url} ({ref or 'default branch'})" if github_url else "ZIP upload"
+        rep.start("fetching", f"cloning {source}" if github_url else "extracting ZIP")
         root, sha, skipped = _fetch(repo_id, github_url, ref, zip_path)
-        _update(repo_id, commit_sha=sha, stage="detecting")
+        _update(repo_id, commit_sha=sha)
 
+        rep.start("detecting", f"scanning files (commit {sha[:12]})")
         files = []
         for p, rel in _walk(root, s.MAX_FILES):
             kind, reason = classify(p, rel, s.MAX_FILE_MB)
@@ -100,53 +151,70 @@ def _run(repo_id: str, github_url: str | None, ref: str | None, zip_path: Path |
                 files.append((p, rel, kind))
             else:
                 skipped[reason] = skipped.get(reason, 0) + 1
+        log.info("[%s] %d supported files, skipped %s", rep.short, len(files), skipped)
         if not files:
             raise IngestError(400, "no supported files found")                         # Z10
 
-        _update(repo_id, stage="parsing", skipped=skipped)
+        rep.start("parsing", f"parsing {len(files)} files", skipped=skipped)
         chunks: list[ChunkIn] = []
         counts: dict[str, int] = {}
-        for i, (p, rel, kind) in enumerate(files):
+        for i, (p, rel, kind) in enumerate(files, 1):
             parsed, err = parse_file(p, rel, kind)
             if err:
                 errors.append({"path": rel, "error": err})
             chunks.extend(parsed)
             counts[kind] = counts.get(kind, 0) + 1
-            if i % 200 == 0:
-                _update(repo_id, progress=round(i / len(files), 3), counts=counts)
+            rep.step(i / len(files), f"parsed {i}/{len(files)} files, {len(chunks)} chunks (current: {rel})",
+                     counts=counts)
         _attach_image_context(chunks)
+        log.info("[%s] parsed: %s files by type, %d chunks, %d parse errors", rep.short, counts, len(chunks), len(errors))
 
-        # Images: Gemini vision -> structured facts appended to the image chunk text (best effort)
+        n_images = sum(1 for c in chunks if c.modality == Modality.image)
+        rep.start("vision", f"{n_images} images: Gemini reads up to {s.MAX_IMAGES_VLM} diagram-like ones",
+                  counts=counts, errors=errors[:MAX_ERRORS_KEPT])
         try:
             from ..multimodal.vision import enrich_images
             enrich_images(repo_id, root, chunks, errors)
         except Exception as e:  # V2, V10
-            errors.append({"path": "*", "error": f"vision step skipped: {e}"})
+            log.exception("[%s] vision step failed", rep.short)
+            errors.append({"path": "*", "error": f"vision step skipped: {type(e).__name__}: {e}"})
 
-        _update(repo_id, stage="embedding", progress=0.0, counts=counts, errors=errors[:MAX_ERRORS_KEPT])
+        rep.start("embedding", f"embedding + storing {len(chunks)} chunks", errors=errors[:MAX_ERRORS_KEPT])
+        started = time.monotonic()
         with SessionLocal() as db:
             store.clear_repo(db, repo_id)
-            store.index_chunks(db, repo_id, chunks, looks_like_injection,
-                               on_progress=lambda f: _update(repo_id, progress=round(f, 3)))
+
+            def on_batch(done: int, total: int) -> None:
+                rep.step(done / total, f"stored {done}/{total} chunks in Neon ({_eta(done, total, started)})",
+                         force=done == total, chunks_indexed=done)
+
+            store.index_chunks(db, repo_id, chunks, looks_like_injection, on_batch=on_batch)
             facts = [ImageFact(repo_id=repo_id, image_ref=c.path, sha256=c.extra.get("sha256", ""),
                                kind=c.extra["facts"].get("kind"), facts=c.extra["facts"])
                      for c in chunks if c.modality == Modality.image and c.extra.get("facts")]
             db.add_all(facts)
             db.commit()
 
-        _update(repo_id, stage="graphing")
+        rep.start("graphing", "building import/call graph")
         status = "ready"
         try:
+            edges = code_graph.build_edges(chunks)
             with SessionLocal() as db:
-                code_graph.save_edges(db, repo_id, code_graph.build_edges(chunks))
+                code_graph.save_edges(db, repo_id, edges)
+            log.info("[%s] graph: %d edges", rep.short, len(edges))
         except Exception as e:                                                         # I5
-            log.exception("graph build failed")
-            errors.append({"path": "*", "error": f"graph build failed: {e}"})
+            log.exception("[%s] graph build failed", rep.short)
+            errors.append({"path": "*", "error": f"graph build failed: {type(e).__name__}: {e}"})
             status = "ready_partial"
-        _update(repo_id, status=status, stage="done", progress=1.0, errors=errors[:MAX_ERRORS_KEPT])
+        done = f"done in {rep.elapsed()}: {len(chunks)} chunks, {len(errors)} warnings"
+        log.info("[%s] %s (%s)", rep.short, done, status)
+        _update(repo_id, status=status, stage="done", progress=1.0, detail=done, errors=errors[:MAX_ERRORS_KEPT])
     except IngestError as e:
-        _update(repo_id, status="failed", stage="failed", errors=errors + [{"error": e.message}])
+        log.warning("[%s] failed at %s: %s", rep.short, rep.stage, e.message)
+        _update(repo_id, status="failed", stage="failed", detail=f"failed at {rep.stage}: {e.message}",
+                errors=errors + [{"error": e.message}])
     except Exception as e:
-        log.exception("ingestion failed for %s", repo_id)
-        _update(repo_id, status="failed", stage="failed",
-                errors=errors + [{"error": f"internal error: {type(e).__name__}"}])
+        log.exception("[%s] ingestion crashed at %s", rep.short, rep.stage)
+        msg = f"{type(e).__name__}: {str(e)[:300]}"
+        _update(repo_id, status="failed", stage="failed", detail=f"failed at {rep.stage}: {msg}",
+                errors=errors + [{"error": f"internal error at {rep.stage}: {msg}"}])

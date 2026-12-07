@@ -10,7 +10,6 @@ from ..schemas import ChunkIn
 from .embedder import embed_texts, embedding_input
 from .tokenize import build_search_text, query_tokens, strip_invisible
 
-BATCH = 64
 
 
 def chunk_id(repo_id: str, c: ChunkIn, ordinal: int) -> str:
@@ -26,26 +25,34 @@ def clear_repo(db: Session, repo_id: str) -> None:
     db.commit()
 
 
+BATCH = 128  # embed + insert per batch: rows appear in Neon while the job runs, a failure keeps what is done
+
+
+def _row(repo_id: str, c: ChunkIn, i: int, vec: list[float], flagger: Callable[[str], bool]) -> dict:
+    return {
+        "id": chunk_id(repo_id, c, i), "repo_id": repo_id, "path": c.path,
+        "modality": c.modality.value, "language": c.language, "symbol": c.symbol,
+        "symbol_type": c.symbol_type, "start_line": c.start_line, "end_line": c.end_line,
+        "page": c.page, "image_ref": c.image_ref, "heading": c.heading,
+        "text": c.text.replace("\x00", ""), "search_text": build_search_text(c.path, c.symbol, c.text),
+        "extra": c.extra, "injection_flag": flagger(c.text), "embedding": vec,
+    }
+
+
 def index_chunks(db: Session, repo_id: str, chunks: list[ChunkIn], flagger: Callable[[str], bool],
-                 on_progress: Callable[[float], None] | None = None) -> int:
+                 on_batch: Callable[[int, int], None] | None = None) -> int:
+    """Embed locally (CPU) and insert each batch with one multi-row INSERT + commit."""
+    done = 0
     for start in range(0, len(chunks), BATCH):
         batch = chunks[start:start + BATCH]
-        vectors = embed_texts([embedding_input(c.path, c.symbol, c.extra, strip_invisible(c.text)) for c in batch])
-        rows = []
-        for i, (c, vec) in enumerate(zip(batch, vectors)):
-            rows.append({
-                "id": chunk_id(repo_id, c, start + i), "repo_id": repo_id, "path": c.path,
-                "modality": c.modality.value, "language": c.language, "symbol": c.symbol,
-                "symbol_type": c.symbol_type, "start_line": c.start_line, "end_line": c.end_line,
-                "page": c.page, "image_ref": c.image_ref, "heading": c.heading,
-                "text": c.text.replace("\x00", ""), "search_text": build_search_text(c.path, c.symbol, c.text),
-                "extra": c.extra, "injection_flag": flagger(c.text), "embedding": vec,
-            })
-        db.execute(insert(Chunk), rows)
+        vecs = embed_texts([embedding_input(c.path, c.symbol, c.extra, strip_invisible(c.text)) for c in batch])
+        db.execute(insert(Chunk).values([_row(repo_id, c, start + j, v, flagger)
+                                         for j, (c, v) in enumerate(zip(batch, vecs))]))
         db.commit()
-        if on_progress:
-            on_progress(min(1.0, (start + len(batch)) / max(1, len(chunks))))
-    return len(chunks)
+        done += len(batch)
+        if on_batch:
+            on_batch(done, len(chunks))
+    return done
 
 
 def _filters(stmt, repo_id: str, modality: str | None, path_prefix: str | None):

@@ -36,10 +36,12 @@ class Repository(Base):
     source_type: Mapped[str] = mapped_column(String(10))          # github | zip
     source_ref: Mapped[str] = mapped_column(Text)                 # URL or uploaded filename
     ref: Mapped[str | None] = mapped_column(String(255))          # requested branch/tag
-    commit_sha: Mapped[str | None] = mapped_column(String(64))    # git SHA or zip sha256
+    commit_sha: Mapped[str | None] = mapped_column(String(100))   # git SHA or "zip-sha256:<hash>"
     status: Mapped[str] = mapped_column(String(20), default="queued")
     stage: Mapped[str] = mapped_column(String(20), default="queued")
     progress: Mapped[float] = mapped_column(Float, default=0.0)
+    detail: Mapped[str | None] = mapped_column(Text)                # human-readable current step
+    chunks_indexed: Mapped[int] = mapped_column(Integer, default=0)
     counts: Mapped[dict] = mapped_column(JSONB, default=dict)
     skipped: Mapped[dict] = mapped_column(JSONB, default=dict)
     errors: Mapped[list] = mapped_column(JSONB, default=list)
