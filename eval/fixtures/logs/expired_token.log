@@ -1,0 +1,11 @@
+# TEAM-AUTHORED FIXTURE: not captured from a real deployment. Frames and messages mirror itsdangerous @ 672971d.
+2026-12-07 09:14:02,311 INFO  webapp.auth: password reset link opened token=Zx3k... age=3700s
+Traceback (most recent call last):
+  File "/home/ci/app/webapp/auth.py", line 41, in confirm_reset
+    email = serializer.loads(token, max_age=3600)
+  File "/home/ci/app/venv/lib/python3.12/site-packages/itsdangerous/timed.py", line 204, in loads
+    base64d, timestamp = signer.unsign(
+  File "/home/ci/app/venv/lib/python3.12/site-packages/itsdangerous/timed.py", line 142, in unsign
+    raise SignatureExpired(
+itsdangerous.exc.SignatureExpired: Signature age 3700 > 3600 seconds
+2026-12-07 09:14:02,315 WARNING webapp.auth: reset rejected: link expired

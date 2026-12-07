@@ -10,6 +10,7 @@ Screenshot (ui_screenshot / error_screenshot):
 Every row cites the image (img:...) and code (path:Lx-Ly). One LLM call writes the narrative.
 """
 import re
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from ..agent import tools
 from ..indexing import code_graph, store
 from ..models import Chunk
 from ..multimodal import entity_link
+from ..multimodal.vision import RASTER, SKIP_HINT
 from ..schemas import AnalyzeIn, AnalyzeOut, Citation, Finding
 from .common import Analysis, clean, narrate
 
@@ -71,9 +73,19 @@ def run(db: Session, req: AnalyzeIn) -> AnalyzeOut:
     img_cit = an.cite(img, "get_image_facts")
     facts = _load_facts(db, an, img)
     if not facts:
-        return AnalyzeOut(mode="architecture_consistency", findings=[], trace=an.public_trace(),
-                          summary=f"No structured facts could be extracted from {img.path} (vision unavailable or "
-                                  "image unreadable), so it cannot be compared with the code.")
+        name = img.path.rsplit("/", 1)[-1]
+        if SKIP_HINT.search(name):                                           # V3: logos/icons are never linked
+            reason = (f"{img.path} is a logo/icon by its file name, so it is excluded from cross-modal linking (V3); "
+                      "it depicts no components or edges, so there is nothing to map to code.")
+        elif Path(img.path).suffix.lower() not in RASTER:
+            reason = (f"{img.path} is a vector image that this build does not rasterise for the vision model; only "
+                      "its <text> labels are indexed and none name a component, so it cannot be compared with the code.")
+        else:
+            reason = (f"No structured facts could be extracted from {img.path} (vision unavailable or image "
+                      "unreadable), so it cannot be compared with the code.")
+        return AnalyzeOut(mode="architecture_consistency", trace=an.public_trace(), summary=reason,
+                          findings=[Finding(title=f"No linkable components in {img.path}", status="unmapped",
+                                            severity="info", detail=reason, citations=[img_cit])])   # N4
     kind = facts.get("kind") or "other"
     if kind in {"logo", "photo"}:
         return AnalyzeOut(mode="architecture_consistency", findings=[], trace=an.public_trace(),

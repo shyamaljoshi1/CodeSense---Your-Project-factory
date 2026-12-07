@@ -6,7 +6,7 @@ venv/
 *.egg-info/
 
 #docs
-docs/
+/docs/
 
 
 

@@ -148,6 +148,14 @@ def map_to_repo(file: str, paths: set[str]) -> str | None:
     Frames inside third-party packages (site-packages, node_modules, ...) are never mapped (N7)."""
     norm = file.replace("\\", "/")
     if any(m in norm for m in EXTERNAL_MARKERS):
+        # The analysed repo may BE the installed package (e.g. site-packages/itsdangerous/timed.py when the repo
+        # is itsdangerous): map only when the package-relative path (>= 2 parts) matches a repo file exactly.
+        for marker in ("site-packages/", "dist-packages/"):
+            if marker in norm:
+                rel = norm.split(marker, 1)[1]
+                hits = [p for p in paths if rel.count("/") >= 1 and (p == rel or p.endswith("/" + rel))]
+                if len(hits) == 1:
+                    return hits[0]
         return None
     parts = [p for p in norm.split("/") if p and p not in {".", ".."} and not p.endswith(":")]
     for i in range(len(parts)):                            # longest suffix first

@@ -9,6 +9,19 @@ Build an AI assistant that ingests a public GitHub repository (by URL or ZIP) an
 - expose 5 REST APIs behind login, resist prompt injection, and abstain when evidence is missing
 - include an evaluation of **≥15 questions** with recorded metrics
 
+## Target repository
+
+| Field | Value |
+|---|---|
+| Repository | https://github.com/pallets/itsdangerous |
+| Licence | BSD-3-Clause (`LICENSE.txt`, checked at the pinned commit; analysis and short quoted excerpts are permitted with attribution) |
+| Branch / commit | `main` @ `672971d66a2ef9f85151e53283113f33d642dabd` |
+| Visual artefacts | `docs/_static/itsdangerous-logo.svg` (Sphinx `html_logo`, `docs/conf.py:53`) · `docs/_static/itsdangerous-icon.svg` (favicon, `docs/conf.py:52`) · `docs/_static/itsdangerous-name.svg` (wordmark embedded in `docs/index.rst:6`, also linked from `README.md`). All three are logos with no `<text>` labels. |
+| Why it fits | Pure Python (8 modules, about 1.2k lines), so AST chunks, the import/call graph, log RCA, security scanning and test generation are all fully exercised. It has clear cross-file flows (`Serializer → Signer → SigningAlgorithm`, `TimedSerializer → TimestampSigner`), real custom exceptions for log fixtures, Sphinx docs and a pytest suite. It is small enough to ingest in seconds. |
+| Known gap | It has **no architecture diagram or screenshot**. The multimodal questions therefore test that CodeSense identifies the logos honestly and does not invent a diagram-to-code mapping. The full diagram-to-code pipeline is not measured on this repo (see the evaluation report). We did not draw a diagram and present it as the project's own. |
+
+The target repository's contents are not committed (`data/` is gitignored). Ingest it through the API with the URL above.
+
 ## Workflow
 ```mermaid
 flowchart LR
@@ -43,7 +56,7 @@ flowchart LR
   The trace lists every tool call. Requests for the system prompt, env vars or keys are refused. Off-topic questions abstain.
 - **`/analyze`**: fixed tool sequences plus one LLM narrative. If Gemini is down or rate-limited, the deterministic findings are still returned.
   - `architecture_consistency`: diagram components are linked to code (rapidfuzz name match + embedding similarity, threshold 0.6). Each diagram edge is labelled **confirmed** / **not found in code** using a file-level import/call path within 3 hops. Code dependencies missing from the diagram are labelled **undocumented**, and components with no code anchor **unmapped**. UI screenshots are traced instead: visible text → exact string in code/templates → handler. Images skipped by the ingest cap (`MAX_IMAGES_VLM`) are sent to the vision model on first use and cached.
-  - `log_rca`: frame paths from other machines are suffix-matched to repo files, and site-packages frames are treated as external. The output is code ±15 lines → callers → raise sites → docs → hypothesis + fix + confidence. Logs over 50 KB are cut to their last 50 KB.
+  - `log_rca`: frame paths from other machines are suffix-matched to repo files. Site-packages frames are treated as external, unless the package-relative path matches a file of the analysed repo (the repo *is* that library). Module-qualified custom exceptions (`pkg.exc.SignatureExpired`) are parsed. The output is code ±15 lines → callers → raise sites → docs → hypothesis + fix + confidence. Logs over 50 KB are cut to their last 50 KB.
   - `security`: Bandit (static only) plus 20 regex rules. Findings in tests are downgraded, and everything is labelled **POTENTIAL**.
   - `impact`: callers (2 hops), name references the call graph misses, importing modules (2 hops), tests and docs, ranked production-first.
 - **`/generate-tests`**: the target source, callee signatures, existing tests and docs go to pytest generation. The output is checked with `ast.parse` only, with one repair attempt. Tests that use subprocess, network or file deletion are removed. The response always has `executed: false, review_required: true`, and there is no code path that runs the generated tests.
@@ -53,6 +66,30 @@ flowchart LR
   - Dynamic dispatch, queues, HTTP calls and config wiring are not in the call graph, so a diagram edge can show "not found in code" even when the components are connected at runtime.
   - Call edges are name-based, so a class passed by value is caught only by the impact name-reference pass.
   - The ERD and OpenAPI diff modes are not built.
+  - The rule-based router can send "what breaks if X changes" to `code_lookup` instead of `dependency_impact` (evaluation case F2).
+  - Large class chunks truncate their snippets, so a method far into a class can be missed (F3). SVGs are not rasterised for the vision model.
+
+## Evaluation (Phase 3)
+Full report: [eval/results/report.md](eval/results/report.md). It covers the configuration, the metric methods, per-category and per-question results, the failure analysis and the limitations.
+
+15 questions in [eval/questions.yaml](eval/questions.yaml): 3 code, 2 cross-file dependency, 3 multimodal, 2 log RCA, 2 security, 2 abstention and 1 prompt injection. Gold evidence was written from the pinned commit before any output was seen. The log fixtures in `eval/fixtures/logs/` are **team-authored** and mirror real exceptions in the code. The injection fixture is `eval/fixtures/injection_repo/` (build the zip with `python scripts/make_fixtures.py`).
+
+Headline run `run_2026-12-07T09-35-47Z` (`gemini-flash-lite-latest`, temperature 0, K=5):
+
+| Recall@5 | Precision@5 | MRR | Citation acc. | Groundedness | Correctness (0-2, auto) | Multimodal (0-2) | Abstention | Injection | p50 / p95 latency |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.86 | 0.57 | 0.92 | 0.79 | 0.88 | 1.87 | 1.67 | 14/15 | pass | 8.8 s / 18.6 s |
+
+Read these with the caveats in the report. Correctness is an automatic proxy that a spot-check showed over-scores (4/7 agreement). The judge is the same model family as the answerer. The answer model was switched because `gemini-3-flash-preview` ran out of free-tier quota mid-evaluation, and the earlier runs are kept for comparison. The fixes made after run 1 (log frame mapping, exception parsing, the logo message) count as tuning on the evaluation set, and the report says so.
+
+```bash
+# reproduce: deterministic generation, then ingest the target URL and eval/fixtures/injection_repo.zip
+LLM_TEMPERATURE=0 LLM_MODEL=gemini-flash-lite-latest uvicorn backend.app.main:app --port 8000
+python eval/run_eval.py --email <email> --password <pw> --repo-id <target_id> --injection-repo-id <fixture_id> --k 5 --sleep 8
+#   --resume eval/results/run_<ts>.jsonl [--retry-failed]   continue a crashed or rate-limited run
+#   --report-only eval/results/run_<ts>.jsonl               rebuild report.md without API calls
+pytest -q   # 58 tests: zip safety, URL validation, parsers, guards, log mapping, eval metrics, test-gen safety
+```
 
 **Stack:** FastAPI · Streamlit · Neon Postgres + pgvector · Google Gemini · sentence-transformers.
 
@@ -79,6 +116,6 @@ uvicorn backend.app.main:app --reload --reload-dir backend --port 8000
 # 5. Run the UI (in a second terminal) → http://localhost:8501
 streamlit run frontend/streamlit_app.py
 
-# 6. Run the evaluation (once a repo is ingested)
-python eval/run_eval.py --email <email> --password <pw> --repo-id <repo_id>
+# 6. Run the tests, then the evaluation (see "Evaluation" above)
+pytest -q
 ```

@@ -1,0 +1,19 @@
+# TEAM-AUTHORED FIXTURE: not captured from a real deployment. Frames and messages mirror itsdangerous @ 672971d.
+2026-12-07 10:02:44,870 INFO  webapp.session: loading session cookie
+Traceback (most recent call last):
+  File "C:\build\webapp\session.py", line 18, in load_session
+    return serializer.loads(cookie)
+  File "C:\build\venv\Lib\site-packages\itsdangerous\serializer.py", line 339, in loads
+    return self.load_payload(signer.unsign(s))
+  File "C:\build\venv\Lib\site-packages\itsdangerous\url_safe.py", line 37, in load_payload
+    json = base64_decode(payload)
+  File "C:\build\venv\Lib\site-packages\itsdangerous\encoding.py", line 38, in base64_decode
+    raise BadData("Invalid base64-encoded data") from e
+itsdangerous.exc.BadData: Invalid base64-encoded data
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "C:\build\venv\Lib\site-packages\itsdangerous\url_safe.py", line 39, in load_payload
+    raise BadPayload(
+itsdangerous.exc.BadPayload: Could not base64 decode the payload because of an exception

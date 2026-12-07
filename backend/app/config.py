@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     LLM_FAST_MODEL: str = "gemini-flash-lite-latest"  # router
     VLM_MODEL: str = "gemini-3-flash-preview"        # image parsing (diagrams, screenshots)
     LLM_TIMEOUT_S: int = 60
+    LLM_TEMPERATURE: float | None = None             # set 0 for reproducible evaluation runs (overrides every call)
 
     EMBED_MODEL: str = "BAAI/bge-small-en-v1.5"
     EMBED_MAX_TOKENS: int = 256                # model input cap: 256 is ~2x faster than 512 on CPU

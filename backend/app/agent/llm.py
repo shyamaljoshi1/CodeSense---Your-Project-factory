@@ -36,6 +36,8 @@ def chat(messages: list[dict], *, fast: bool = False, json_mode: bool = False, m
     model (a hanging model rarely recovers within seconds), so the user waits ~2x timeout at most."""
     s = get_settings()
     current = model or (s.LLM_FAST_MODEL if fast else s.LLM_MODEL)
+    if s.LLM_TEMPERATURE is not None:
+        temperature = s.LLM_TEMPERATURE
     kwargs = {"messages": messages, "temperature": temperature,
               "max_tokens": max_tokens + 2048}  # thinking models spend part of the budget on reasoning
     if json_mode:

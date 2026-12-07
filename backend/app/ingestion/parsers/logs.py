@@ -9,7 +9,8 @@ from .text_windows import windows
 PY_FRAME = re.compile(r'File "([^"]+)", line (\d+), in (\S+)')
 JS_FRAME = re.compile(r"at (?:(\S+) \()?([^\s()]+):(\d+):\d+\)?")
 PHP_FRAME = re.compile(r"#\d+ ([^\s(]+)\((\d+)\): (\S+)")
-EXC_LINE = re.compile(r"^(\w[\w.]*(?:Error|Exception|Exit|Interrupt|Warning)[\w]*)(?::\s*(.*))?$")
+# "ValueError: ..." or a module-qualified custom exception such as "itsdangerous.exc.SignatureExpired: ..."
+EXC_LINE = re.compile(r"^(\w[\w.]*(?:Error|Exception|Exit|Interrupt|Warning)[\w]*|(?:[a-z_]\w*\.)+[A-Z]\w*)(?::\s*(.*))?$")
 
 
 def parse_frames(text: str) -> list[dict]:

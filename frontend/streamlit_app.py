@@ -1,5 +1,6 @@
 """Minimal CodeSense UI: login, ingest, status, chat with evidence + agent trace, analyze, tests."""
 import os
+import re
 
 import requests
 import streamlit as st
@@ -64,6 +65,7 @@ with st.sidebar:
                 r = api("POST", "/api/repository/ingest", json=body)
             if r is not None and r.ok:
                 st.session_state.repo_id = r.json()["repo_id"]      # open the new project
+                st.session_state.project_select = st.session_state.repo_id
                 st.session_state.conv_id = None
                 st.rerun()
             elif r is not None:
@@ -79,7 +81,11 @@ with st.sidebar:
         by_id = {x["repo_id"]: x for x in repos}
         icon = {"ready": "✅", "ready_partial": "⚠️", "failed": "❌"}
         cur = st.session_state.get("repo_id")
-        chosen = st.selectbox("Project", ids, index=ids.index(cur) if cur in ids else 0, label_visibility="collapsed",
+        # Keyed widget: an unkeyed selectbox whose index= changes gets a new identity each switch, which discarded
+        # every other pick. The key keeps one identity; code that opens a project sets "project_select" too.
+        if st.session_state.get("project_select") not in ids:
+            st.session_state.project_select = cur if cur in ids else ids[0]
+        chosen = st.selectbox("Project", ids, key="project_select", label_visibility="collapsed",
                               format_func=lambda i: f"{icon.get(by_id[i]['status'], '⏳')} {by_id[i].get('name') or i[:8]}")
         if chosen != cur:
             st.session_state.repo_id, st.session_state.conv_id = chosen, None
@@ -355,10 +361,25 @@ with tab_tests:
         elif r is not None:
             st.error(f"{r.status_code}: {r.json().get('detail')}")
 
+def eval_report_path(repo_id: str) -> str | None:
+    """Only the selected repo's own report (eval/results/report_<repo_id>.md), never the shared report.md."""
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", repo_id or ""):    # ids come from the API; refuse anything path-like
+        return None
+    return os.path.join(os.path.dirname(__file__), "..", "eval", "results", f"report_{repo_id}.md")
+
+
 with tab_eval:
-    report = os.path.join(os.path.dirname(__file__), "..", "eval", "results", "report.md")
-    if os.path.exists(report):
+    rid = repo["repo_id"]
+    report = eval_report_path(rid)
+    if report and os.path.exists(report):
+        st.caption(f"Latest evaluation for this project (`{rid}`)")
         with open(report, encoding="utf-8") as fh:
             st.markdown(fh.read())
     else:
-        st.info("No evaluation report yet. Run `python eval/run_eval.py ...` (Phase 3) to create eval/results/report.md.")
+        st.info("No evaluation report found for this repository yet.")
+        st.markdown("**Run Evaluation for This Repo** from the project root (API running, repo ingested). "
+                    "The report appears here when it finishes:")
+        st.code(f"python eval/run_eval.py --email <email> --password <password> --repo-id {rid} "
+                f"--k 5 --sleep 8 --questions <questions.yaml for this repo>", language="bash")
+        st.caption("eval/questions.yaml holds gold evidence for pallets/itsdangerous only. For any other repository, "
+                   "write a question file with gold evidence from that repo and pass it with --questions.")
