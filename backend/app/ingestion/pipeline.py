@@ -1,11 +1,13 @@
 """Background ingestion job: fetch -> detect -> parse -> (vision) -> embed/index -> graph -> ready."""
 import logging
 import shutil
+import socket
 import time
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sqlalchemy import update
+from sqlalchemy import or_, update
 
 from ..agent.guardrails import looks_like_injection
 from ..config import get_settings
@@ -30,14 +32,25 @@ def _update(repo_id: str, **fields) -> None:
         db.commit()
 
 
+WORKER = socket.gethostname()[:200]   # jobs run in this process's threads; the DB may be shared by teammates
+STALE_AFTER = timedelta(minutes=15)    # a live job writes progress every few seconds (vision/clone: a few minutes)
+
+
 def mark_interrupted_jobs() -> None:
-    """Edge case O1: jobs that were running when the server stopped are marked failed."""
+    """Edge case O1 on a shared database: at startup, fail only jobs this machine was running
+    (they died with the previous process) or jobs from anywhere with no progress for 15 minutes.
+    Jobs running on a teammate's machine are left alone."""
+    stale = datetime.now(timezone.utc) - STALE_AFTER
     with SessionLocal() as db:
-        db.execute(update(Repository)
-                   .where(Repository.status.in_(["queued", "running"]))
-                   .values(status="failed", stage="failed", detail="interrupted by server restart: ingest again",
-                           errors=[{"error": "interrupted by server restart, re-ingest"}]))
+        res = db.execute(update(Repository)
+                         .where(Repository.status.in_(["queued", "running"]),
+                                or_(Repository.worker == WORKER, Repository.worker.is_(None),
+                                    Repository.updated_at < stale))
+                         .values(status="failed", stage="failed", detail="interrupted by server restart: ingest again",
+                                 errors=[{"error": "interrupted by server restart, re-ingest"}]))
         db.commit()
+    if res.rowcount:
+        log.warning("marked %d interrupted ingestion job(s) as failed", res.rowcount)
 
 
 def submit(repo_id: str, *, github_url: str | None = None, ref: str | None = None,
@@ -137,7 +150,7 @@ def _run(repo_id: str, github_url: str | None, ref: str | None, zip_path: Path |
     errors: list[dict] = []
     rep = Reporter(repo_id)
     try:
-        _update(repo_id, status="running", chunks_indexed=0)
+        _update(repo_id, status="running", chunks_indexed=0, worker=WORKER)
         source = f"{github_url} ({ref or 'default branch'})" if github_url else "ZIP upload"
         rep.start("fetching", f"cloning {source}" if github_url else "extracting ZIP")
         root, sha, skipped = _fetch(repo_id, github_url, ref, zip_path)

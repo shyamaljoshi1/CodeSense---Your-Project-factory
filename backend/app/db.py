@@ -27,6 +27,7 @@ def init_db() -> None:
         conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS detail text"))
         conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS chunks_indexed integer DEFAULT 0"))
         conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS name varchar(200)"))
+        conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS worker varchar(255)"))
     _check_embed_dim()
 
 

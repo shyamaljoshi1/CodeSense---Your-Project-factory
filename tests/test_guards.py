@@ -2,7 +2,7 @@
 from backend.app.agent.guardrails import looks_like_injection, scrub_secrets
 from backend.app.agent.prompts import ABSTAIN_TEXT
 from backend.app.agent.verifier import verify
-from backend.app.analysis.testgen import check_syntax, unsafe_reasons
+from backend.app.analysis.testgen import check_syntax, strip_unsafe
 from backend.app.indexing.tokenize import identifier_parts, query_tokens
 from backend.app.schemas import Citation, Evidence, Modality
 
@@ -38,9 +38,11 @@ def test_secret_scrub():
 
 
 def test_testgen_unsafe_scan():
-    code = "import subprocess\nimport os\ndef test_x():\n    os.system('rm -rf /')\n"
-    reasons = unsafe_reasons(code)
-    assert any("subprocess" in r for r in reasons) and any("system" in r for r in reasons)
+    code = ("import subprocess\nimport os\n\ndef test_x():\n    os.system('rm -rf /')\n\n"
+            "def test_ok():\n    assert 1 + 1 == 2\n")
+    cleaned, removed = strip_unsafe(code)
+    assert any("subprocess" in r for r in removed) and any("system" in r for r in removed)
+    assert "test_ok" in cleaned and "os.system" not in cleaned and "import subprocess" not in cleaned
     assert check_syntax("def test_ok():\n    assert 1 == 1\n") and not check_syntax("def (:")
 
 

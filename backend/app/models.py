@@ -43,6 +43,7 @@ class Repository(Base):
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     detail: Mapped[str | None] = mapped_column(Text)                # human-readable current step
     chunks_indexed: Mapped[int] = mapped_column(Integer, default=0)
+    worker: Mapped[str | None] = mapped_column(String(255))         # host running the job (shared DB)
     counts: Mapped[dict] = mapped_column(JSONB, default=dict)
     skipped: Mapped[dict] = mapped_column(JSONB, default=dict)
     errors: Mapped[list] = mapped_column(JSONB, default=list)

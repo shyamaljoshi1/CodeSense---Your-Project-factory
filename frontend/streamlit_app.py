@@ -219,7 +219,7 @@ def show_trace(trace):
     with st.expander(f"Agent trace ({len(trace)} steps)"):
         rows = [{"step": t.get("step"), "tool": t.get("tool"),
                  "args": ", ".join(map(str, t.get("args", []))) if t.get("args") else "",
-                 "results": t.get("results", ""), "ms": t.get("ms", ""),
+                 "results": str(t.get("results", "")), "ms": str(t.get("ms", "")),  # one type per column (Arrow)
                  "note": t.get("error") or t.get("intent") or t.get("note") or ""} for t in trace]
         st.dataframe(rows, width="stretch", hide_index=True)
         st.json(trace, expanded=False)
@@ -345,7 +345,8 @@ with tab_tests:
             st.markdown(out["target_behaviour"])
             st.code(out["test_code"], language="python")
             if out.get("cases"):
-                st.dataframe(out["cases"], width="stretch", hide_index=True)
+                st.dataframe([{k: v if isinstance(v, str) else str(v) for k, v in c.items()} if isinstance(c, dict)
+                              else {"case": str(c)} for c in out["cases"]], width="stretch", hide_index=True)
             if out.get("removed_unsafe"):
                 st.info("Removed for safety: " + "; ".join(out["removed_unsafe"]))
             if out["assumptions"]:

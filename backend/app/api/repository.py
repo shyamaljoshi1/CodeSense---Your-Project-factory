@@ -92,7 +92,7 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
         if github_url:
             clone_url, url_ref = parse_github_url(github_url)
             ref = validate_ref(ref or url_ref)
-            repo = Repository(id=repo_id, owner_id=user.id, source_type="github", source_ref=clone_url, ref=ref,
+            repo = Repository(id=repo_id, owner_id=user.id, worker=pipeline.WORKER, source_type="github", source_ref=clone_url, ref=ref,
                               name=project_name(clone_url, ref))
             db.add(repo)
             db.commit()
@@ -105,7 +105,7 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
             except IngestError:
                 zip_path.unlink(missing_ok=True)
                 raise
-            repo = Repository(id=repo_id, owner_id=user.id, source_type="zip", source_ref=upload.filename,
+            repo = Repository(id=repo_id, owner_id=user.id, worker=pipeline.WORKER, source_type="zip", source_ref=upload.filename,
                               name=project_name(upload.filename or "upload.zip"))
             db.add(repo)
             db.commit()
