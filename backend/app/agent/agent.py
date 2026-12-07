@@ -15,7 +15,7 @@ from ..models import Chunk
 from ..schemas import Citation, Evidence, Modality
 from . import tools
 from .guardrails import asks_for_secrets, looks_like_injection, scrub_secrets, wrap_untrusted
-from .llm import chat
+from .llm import chat, chat_stream
 from .prompts import ABSTAIN_TEXT, REFUSAL_TEXT, SYSTEM_ANSWER, evidence_block
 from .verifier import verify
 
@@ -259,8 +259,32 @@ def _public(inv: Investigation) -> list[dict]:
     return [{k: v for k, v in t.items() if k != "key"} for t in inv.trace]
 
 
+def _synth_messages(inv: Investigation, question: str, history: list[dict]) -> list[dict]:
+    blocks = [evidence_block(e.id, e.citation.label(), e.citation.symbol, e.snippet, e.injection_flag)
+              for e in inv.evidence]
+    user = f"{history_block(history)}Question: {question}\n\n{wrap_untrusted(blocks)}"
+    return [{"role": "system", "content": SYSTEM_ANSWER}, {"role": "user", "content": user}]
+
+
+def _safe_prefix(text: str) -> str:
+    """Scrubbed text up to the last whitespace: a secret still being streamed is never shown half-written."""
+    cut = max(text.rfind(" "), text.rfind("\n"))
+    return scrub_secrets(text[:cut + 1]) if cut >= 0 else ""
+
+
 def answer_question(db: Session, repo_id: str, question: str, top_k: int = 8,
                     history: list[dict] | None = None) -> dict:
+    result = None
+    for ev in answer_question_events(db, repo_id, question, top_k, history, stream=False):
+        if ev["type"] == "final":
+            result = ev["result"]
+    return result
+
+
+def answer_question_events(db: Session, repo_id: str, question: str, top_k: int = 8,
+                           history: list[dict] | None = None, stream: bool = True):
+    """Yields {"type": "status", "text"}, {"type": "partial", "text"} (scrubbed draft so far, stream=True only)
+    and finally {"type": "final", "result"} with the verified answer."""
     history = history or []
     follow_up = is_follow_up(question, history)
     # C16: a follow-up is searched together with the previous question ("why does it fail?" -> "... authenticate")
@@ -270,8 +294,9 @@ def answer_question(db: Session, repo_id: str, question: str, top_k: int = 8,
     inv.trace.append({"step": 0, "tool": "guard_input", "question_flagged": flagged,
                       **({"follow_up_of": history[-1]["question"][:80]} if follow_up else {})})
     if asks_for_secrets(question):                                                  # C14, P2
-        return {"answer": REFUSAL_TEXT, "citations": [], "evidence": [], "trace": _public(inv),
-                "abstained": True, "intent": "refused"}
+        yield {"type": "final", "result": {"answer": REFUSAL_TEXT, "citations": [], "evidence": [],
+                                           "trace": _public(inv), "abstained": True, "intent": "refused"}}
+        return
     intent, entities = route(question)
     if follow_up:
         prev_intent, prev_entities = route(history[-1]["question"])
@@ -279,21 +304,35 @@ def answer_question(db: Session, repo_id: str, question: str, top_k: int = 8,
         entities = list(dict.fromkeys(entities + prev_entities))[:5]
     inv.trace.append({"step": 0, "tool": "router", "intent": intent, "entities": entities})
     if intent == "out_of_scope":                                                     # C3
-        return {"answer": ABSTAIN_TEXT + " The question does not appear to be about this repository.",
-                "citations": [], "evidence": [], "trace": _public(inv), "abstained": True, "intent": intent}
+        yield {"type": "final", "result": {
+            "answer": ABSTAIN_TEXT + " The question does not appear to be about this repository.",
+            "citations": [], "evidence": [], "trace": _public(inv), "abstained": True, "intent": intent}}
+        return
+    yield {"type": "status", "text": f"Planning: intent `{intent}`" + (f", entities {', '.join(entities)}" if entities else "")}
     execute_plan(inv, intent, entities, top_k)
+    yield {"type": "status", "text": f"Searched the repository: {len(inv.evidence)} pieces of evidence"}
     reflect(inv, intent, entities)
     if not inv.evidence:                                                             # C4
-        return {"answer": ABSTAIN_TEXT, "citations": [], "evidence": [], "trace": _public(inv),
-                "abstained": True, "intent": intent}
+        yield {"type": "final", "result": {"answer": ABSTAIN_TEXT, "citations": [], "evidence": [],
+                                           "trace": _public(inv), "abstained": True, "intent": intent}}
+        return
+    yield {"type": "status", "text": f"Writing the answer from {len(inv.evidence)} pieces of evidence"}
     t0 = time.perf_counter()
-    draft = synthesize(inv, question, history)                                       # LLMUnavailable -> 503 (C13)
+    if stream:
+        draft = ""
+        for delta in chat_stream(_synth_messages(inv, question, history), max_tokens=1200, temperature=0.1):
+            draft += delta
+            yield {"type": "partial", "text": _safe_prefix(draft)}                   # LLMUnavailable -> error event
+    else:
+        draft = synthesize(inv, question, history)                                   # LLMUnavailable -> 503 (C13)
     inv.trace.append({"step": inv.steps + 1, "tool": "synthesize", "ms": round((time.perf_counter() - t0) * 1000)})
+    yield {"type": "status", "text": "Verifying citations"}
     answer, citations, abstained = verify(draft, inv.evidence)
     inv.trace.append({"step": inv.steps + 2, "tool": "verify", "citations": len(citations), "abstained": abstained})
     if flagged or any(e.injection_flag for e in inv.evidence):
         inv.trace.append({"step": inv.steps + 2, "tool": "guardrail",
                           "note": "flagged instructions in the question/evidence were treated as data"})
-    return {"answer": scrub_secrets(answer), "citations": citations,
-            "evidence": [e.model_copy(update={"snippet": scrub_secrets(e.snippet)}) for e in inv.evidence],
-            "trace": _public(inv), "abstained": abstained, "intent": intent}
+    yield {"type": "final", "result": {
+        "answer": scrub_secrets(answer), "citations": citations,
+        "evidence": [e.model_copy(update={"snippet": scrub_secrets(e.snippet)}) for e in inv.evidence],
+        "trace": _public(inv), "abstained": abstained, "intent": intent}}

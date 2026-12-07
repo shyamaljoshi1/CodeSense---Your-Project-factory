@@ -67,6 +67,34 @@ def chat(messages: list[dict], *, fast: bool = False, json_mode: bool = False, m
     raise LLMUnavailable(str(last))
 
 
+def chat_stream(messages: list[dict], *, max_tokens: int = 1200, temperature: float = 0.1):
+    """Yield the answer as text deltas. If streaming fails before the first token, fall back to chat()
+    (retries + fast-model fallback) and yield its whole answer at once; a failure mid-stream is raised."""
+    s = get_settings()
+    if s.LLM_TEMPERATURE is not None:
+        temperature = s.LLM_TEMPERATURE
+    started = False
+    try:
+        stream = _client().chat.completions.create(model=s.LLM_MODEL, messages=messages, temperature=temperature,
+                                                   max_tokens=max_tokens + 2048, stream=True)
+        for ev in stream:
+            delta = ev.choices[0].delta.content if ev.choices else None
+            if delta:
+                started = True
+                yield delta
+    except APIStatusError as e:
+        if started:
+            raise LLMUnavailable(str(e))
+        if 400 <= e.status_code < 500 and e.status_code != 429:
+            raise LLMBadRequest(f"{e.status_code} from {s.LLM_MODEL}: {str(e)[:300]}")
+        yield chat(messages, max_tokens=max_tokens, temperature=temperature)
+    except Exception as e:  # timeout / connection
+        if started:
+            raise LLMUnavailable(str(e))
+        log.warning("LLM stream failed (%s); falling back to non-streaming", e)
+        yield chat(messages, max_tokens=max_tokens, temperature=temperature)
+
+
 def chat_json(messages: list[dict], **kw) -> dict:
     try:
         raw = chat(messages, json_mode=True, **kw)
