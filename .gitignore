@@ -29,3 +29,7 @@ Thumbs.db
 
 # Generated fixture archives (rebuild with scripts/make_fixtures.py)
 eval/fixtures/*.zip
+
+# React UI (frontend/web)
+frontend/web/node_modules/
+frontend/web/dist/

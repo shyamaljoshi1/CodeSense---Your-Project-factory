@@ -25,7 +25,7 @@ The target repository's contents are not committed (`data/` is gitignored). Inge
 ## Workflow
 ```mermaid
 flowchart LR
-    UI["Streamlit"] --> API["FastAPI + JWT"]
+    UI["React UI (Vite)"] --> API["FastAPI + JWT"]
     API --> F["Fetch<br/>git clone / safe unzip"]
     F --> P["Parse + chunk<br/>ast · headings · PyMuPDF · windows"]
     P --> I["Images<br/>Gemini vision → JSON text"]
@@ -91,10 +91,10 @@ python eval/run_eval.py --email <email> --password <pw> --repo-id <target_id> --
 pytest -q   # 58 tests: zip safety, URL validation, parsers, guards, log mapping, eval metrics, test-gen safety
 ```
 
-**Stack:** FastAPI · Streamlit · Neon Postgres + pgvector · Google Gemini · sentence-transformers.
+**Stack:** FastAPI · React 18 + Vite + TypeScript (Streamlit kept as a fallback UI) · Neon Postgres + pgvector · Google Gemini · sentence-transformers.
 
 ## Local setup
-Requirements: Python 3.12, Git, a Neon connection string, a Gemini API key.
+Requirements: Python 3.12, Node.js 18+, Git, a Neon connection string, a Gemini API key.
 
 ```bash
 # 1. Create the environment (Windows)
@@ -113,8 +113,16 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"   # use the output 
 # 4. Run the backend (creates tables in Neon) → http://localhost:8000/docs
 uvicorn backend.app.main:app --reload --reload-dir backend --port 8000
 
-# 5. Run the UI (in a second terminal) → http://localhost:8501
-streamlit run frontend/streamlit_app.py
+# 5. Run the React UI (in a second terminal) → http://localhost:5173
+cd frontend/web
+npm install
+npm run dev
+#    The dev server proxies /api and /health to API_BASE_URL from the root .env (default http://localhost:8000),
+#    so the backend needs no CORS change. It also serves eval/results/report_<repo_id>.md to the Evaluation screen.
+#    Production build: npm run build, then npm run preview → http://localhost:4173
+#    Light and dark themes: toggle in the sidebar (follows the system setting until you choose).
+# 5b. (optional) The older Streamlit UI still works → http://localhost:8501
+#    streamlit run frontend/streamlit_app.py
 
 # 6. Run the tests, then the evaluation (see "Evaluation" above)
 pytest -q

@@ -1,0 +1,15 @@
+/* Rendered Markdown (answers, analysis summaries, evaluation report). */
+.md { font-size: 15.5px; line-height: 1.7; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin: 0 0 12px; }
+.md ul, .md ol { padding-left: 22px; }
+.md h1, .md h2, .md h3, .md h4 { margin: 20px 0 10px; }
+.md h1 { font-size: 26px; } .md h2 { font-size: 20px; } .md h3 { font-size: 17px; }
+.md code { font-family: "JetBrains Mono", monospace; font-size: .88em; background: var(--fill); padding: 1px 5px; border-radius: 5px; }
+.md pre { background: var(--inv); color: var(--code-text); border-radius: 10px; padding: 12px 14px; overflow-x: auto; }
+.md pre code { background: none; padding: 0; color: inherit; font-size: 12.5px; }
+.md table { display: block; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; font-size: 13px; }
+.md blockquote { border-left: 3px solid var(--line-2); padding-left: 12px; color: var(--text-2); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
+
