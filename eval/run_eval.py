@@ -32,7 +32,7 @@ from metrics import (abstention_correct, citation_accuracy, correctness_score, i
 def login(base: str, email: str, pw: str) -> str:
     r = requests.post(f"{base}/api/auth/login", data={"username": email, "password": pw}, timeout=30)
     if r.status_code == 401:  # first run: create the evaluation user, then log in
-        requests.post(f"{base}/api/auth/register", json={"email": email, "password": pw}, timeout=30)
+        requests.post(f"{base}/api/auth/register", json={"name": "Evaluation runner", "email": email, "password": pw}, timeout=30)
         r = requests.post(f"{base}/api/auth/login", data={"username": email, "password": pw}, timeout=30)
     r.raise_for_status()
     return r.json()["access_token"]

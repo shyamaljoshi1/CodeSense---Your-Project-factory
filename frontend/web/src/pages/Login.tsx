@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { IconChart, IconChat, IconCheck, IconEye, IconEyeOff, IconKey, IconLock, IconMail, IconTests, IconWarn, Logo, Wordmark } from "../components/Icons";
+import { IconChart, IconChat, IconCheck, IconEye, IconEyeOff, IconKey, IconLock, IconMail, IconTests, IconUser, IconWarn, IconX, Logo, Wordmark } from "../components/Icons";
 import { Seg } from "../components/Seg";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { useAuth } from "../state/auth";
@@ -11,7 +11,7 @@ function friendly(e: unknown, mode: Mode): string {
   if (e instanceof ApiError) {
     if (e.status === 401) return "Invalid email or password.";
     if (e.status === 409) return "This email is already registered. Sign in instead.";
-    return e.message;
+    return e.message.replace(/Value error, /g, "");
   }
   return mode === "login" ? "Sign in failed." : "Registration failed.";
 }
@@ -131,31 +131,101 @@ const METRICS: Array<{ short: string; name: string; value: number; method: strin
   { short: "Ground", name: "Groundedness", value: 0.875, method: "LLM judge: share of answer sentences supported by the evidence." },
 ];
 
+/* Registration password policy: keep in step with password_problems() in backend/app/schemas.py. */
+const PW_RULES: Array<{ key: string; label: string; need: string; test: (p: string) => boolean }> = [
+  { key: "len", label: "At least 8 characters", need: "8 or more characters", test: (p) => p.length >= 8 },
+  { key: "upper", label: "One uppercase letter (A-Z)", need: "an uppercase letter", test: (p) => /[A-Z]/.test(p) },
+  { key: "special", label: "One special character (!@#$…)", need: "a special character", test: (p) => /[^A-Za-z0-9\s]/.test(p) },
+];
+const STRENGTH = ["Too weak", "Weak", "Fair", "Good", "Strong"];
+
+/** 0-4. Missing rules keep it at Weak/Fair; all three rules = Good; plus 12+ characters or lower case with digits = Strong. */
+function passwordScore(p: string): number {
+  if (!p) return 0;
+  const met = PW_RULES.filter((r) => r.test(p)).length;
+  const extra = (p.length >= 12 ? 1 : 0) + (/[a-z]/.test(p) && /\d/.test(p) ? 1 : 0);
+  if (met < PW_RULES.length) return Math.min(met, 1) + (met === 2 ? 1 : 0);
+  return extra > 0 ? 4 : 3;
+}
+
+function joinNeeds(n: string[]): string {
+  return n.length <= 1 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
+}
+
+function PasswordStrength({ password }: { password: string }) {
+  const score = passwordScore(password);
+  const missing = PW_RULES.filter((r) => !r.test(password));
+  return (
+    <div className="pw-meter" aria-live="polite">
+      <div className={`pw-bars s${score}`} aria-hidden="true"><i /><i /><i /><i /></div>
+      <div className="pw-label">
+        <span>Strength: <b className={`s${score}`}>{STRENGTH[score]}</b></span>
+        <span className="pw-need">{missing.length ? `Add ${joinNeeds(missing.map((r) => r.need))}` : "All requirements met"}</span>
+      </div>
+      <ul className="pw-rules">
+        {PW_RULES.map((r) => {
+          const ok = r.test(password);
+          return <li key={r.key} className={ok ? "ok" : ""}>{ok ? <IconCheck size={14} /> : <IconX size={14} />}<span>{r.label}</span><span className="sr-only">{ok ? " (done)" : " (missing)"}</span></li>;
+        })}
+      </ul>
+    </div>
+  );
+}
+
+type Field = "name" | "email" | "password";
+const REQUIRED: Record<Field, string> = { name: "Name is required", email: "Email is required", password: "Password is required" };
+const REQUIRED_HINT: Record<Field, string> = {
+  name: "Required: enter your full name",
+  email: "Required: enter your email address",
+  password: "Required: enter a password",
+};
+
 export function LoginPage() {
   const { login, expired } = useAuth();
   const [mode, setMode] = useState<Mode>(() => (new URLSearchParams(window.location.search).get("mode") === "register" ? "register" : "login"));
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fieldErr, setFieldErr] = useState<{ email?: string; password?: string }>({});
+  const [fieldErr, setFieldErr] = useState<{ name?: string; email?: string; password?: string }>({});
   const [notice, setNotice] = useState<string | null>(expired ? "Your session ended. Sign in again." : null);
+  const [focused, setFocused] = useState<Field | null>(null);
   const [metric, setMetric] = useState(2);
   const m = METRICS[metric];
   const isLogin = mode === "login";
 
   const switchMode = (m: Mode) => { setMode(m); setError(null); setNotice(null); setFieldErr({}); };
 
+  /** Focus/blur wiring: an empty focused field shows a "required" hint; leaving it empty turns that into an error. */
+  const track = (f: Field, value: string) => ({
+    onFocus: () => setFocused(f),
+    onBlur: () => {
+      setFocused((cur) => (cur === f ? null : cur));
+      if (!value.trim()) setFieldErr((e) => ({ ...e, [f]: REQUIRED[f] }));
+    },
+  });
+  /** Error wins; otherwise the neutral required hint while the field is focused and empty. */
+  const helper = (f: Field, value: string, id: string) =>
+    fieldErr[f] ? <span className="si-error" id={id}>{fieldErr[f]}</span>
+      : focused === f && !value ? <span className="si-req" id={id}>{REQUIRED_HINT[f]}</span>
+      : null;
+  const describedBy = (f: Field, value: string, id: string) => (fieldErr[f] || (focused === f && !value) ? id : "");
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
     const fe: typeof fieldErr = {};
+    if (!isLogin && !name.trim()) fe.name = "Enter your name";
     if (!email.trim()) fe.email = "Enter your email address";
     else if (!/^\S+@\S+\.\S+$/.test(email.trim())) fe.email = "That email doesn't look right";
     if (!password) fe.password = "Enter your password";
-    else if (!isLogin && (password.length < 10 || password.length > 128)) fe.password = "Use 10 to 128 characters";
+    else if (!isLogin) {
+      const missing = PW_RULES.filter((r) => !r.test(password));
+      if (missing.length) fe.password = `Password needs ${joinNeeds(missing.map((r) => r.need))}`;
+    }
     setFieldErr(fe);
     if (Object.keys(fe).length) return;
     setBusy(true);
@@ -163,7 +233,7 @@ export function LoginPage() {
       if (isLogin) {
         await login(email, password);
       } else {
-        await api.register(email.trim(), password);
+        await api.register(name.trim(), email.trim(), password);
         // The API returns no token on register: switch to Sign in with the same email.
         setMode("login");
         setPassword("");
@@ -199,15 +269,30 @@ export function LoginPage() {
             {error && <div className="banner bad" role="alert"><IconWarn size={18} /> {error}</div>}
             {notice && <div className="banner ok" role="status"><IconCheck size={16} /> {notice}</div>}
 
+            {!isLogin && (
+              <div className={`si-field swap-in ${fieldErr.name ? "invalid" : ""}`}>
+                <label htmlFor="nm">Full name</label>
+                <div className="si-input">
+                  <IconUser />
+                  <input id="nm" type="text" autoComplete="name" placeholder="Your name" maxLength={100} value={name}
+                    onChange={(e) => { setName(e.target.value); setFieldErr((f) => ({ ...f, name: undefined })); }}
+                    {...track("name", name)} aria-required="true"
+                    aria-invalid={!!fieldErr.name} aria-describedby={describedBy("name", name, "nm-err") || undefined} />
+                </div>
+                {helper("name", name, "nm-err")}
+              </div>
+            )}
+
             <div className={`si-field ${fieldErr.email ? "invalid" : ""}`}>
               <label htmlFor="em">Email address</label>
               <div className="si-input">
                 <IconMail />
                 <input id="em" type="email" autoComplete="email" placeholder="you@example.com" value={email}
                   onChange={(e) => { setEmail(e.target.value); setFieldErr((f) => ({ ...f, email: undefined })); }}
-                  aria-invalid={!!fieldErr.email} aria-describedby={fieldErr.email ? "em-err" : undefined} />
+                  {...track("email", email)} aria-required="true"
+                  aria-invalid={!!fieldErr.email} aria-describedby={describedBy("email", email, "em-err") || undefined} />
               </div>
-              {fieldErr.email && <span className="si-error" id="em-err">{fieldErr.email}</span>}
+              {helper("email", email, "em-err")}
             </div>
 
             <div className={`si-field ${fieldErr.password ? "invalid" : ""}`}>
@@ -216,13 +301,15 @@ export function LoginPage() {
                 <IconKey />
                 <input id="pw" type={show ? "text" : "password"} maxLength={128}
                   autoComplete={isLogin ? "current-password" : "new-password"}
-                  placeholder={isLogin ? "Enter your password" : "10 to 128 characters"} value={password}
+                  placeholder={isLogin ? "Enter your password" : "Create a password"} value={password}
                   onChange={(e) => { setPassword(e.target.value); setFieldErr((f) => ({ ...f, password: undefined })); }}
-                  aria-invalid={!!fieldErr.password} aria-describedby={fieldErr.password ? "pw-err" : undefined} />
+                  {...track("password", password)} aria-required="true"
+                  aria-invalid={!!fieldErr.password} aria-describedby={[describedBy("password", password, "pw-err"), !isLogin && password ? "pw-rules" : ""].filter(Boolean).join(" ") || undefined} />
                 <button type="button" className="si-eye" onClick={() => setShow((s) => !s)} aria-pressed={show}
                   aria-label={show ? "Hide password" : "Show password"}>{show ? <IconEyeOff /> : <IconEye />}</button>
               </div>
-              {fieldErr.password && <span className="si-error" id="pw-err">{fieldErr.password}</span>}
+              {helper("password", password, "pw-err")}
+              {!isLogin && password && <div id="pw-rules" className="swap-in"><PasswordStrength password={password} /></div>}
             </div>
 
             {!isLogin && <p className="hint">Passwords are salted and hashed with Argon2id. Emails are stored in lower case.</p>}

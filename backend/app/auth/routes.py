@@ -20,14 +20,14 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 def register(body: RegisterIn, db: Session = Depends(get_db)):
     if db.scalar(select(User).where(User.email == body.email)):
         raise HTTPException(status_code=409, detail="email already registered")      # A7
-    user = User(email=body.email, password_hash=hash_password(body.password))
+    user = User(email=body.email, name=body.name, password_hash=hash_password(body.password))
     db.add(user)
     try:
         db.commit()
     except IntegrityError:  # race on the unique constraint
         db.rollback()
         raise HTTPException(status_code=409, detail="email already registered")
-    return UserOut(id=user.id, email=user.email)
+    return UserOut(id=user.id, email=user.email, name=user.name)
 
 
 @router.post("/login", response_model=TokenOut)
@@ -53,4 +53,4 @@ def logout(claims: dict = Depends(get_token_claims), db: Session = Depends(get_d
 
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
-    return UserOut(id=user.id, email=user.email)
+    return UserOut(id=user.id, email=user.email, name=user.name)

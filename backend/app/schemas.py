@@ -1,4 +1,5 @@
 """Shared contracts (frozen at 0:15): Chunk, Citation, and request/response models."""
+import re
 from enum import Enum
 from typing import Any, Literal
 
@@ -64,19 +65,54 @@ class Evidence(BaseModel):
 
 
 # ---------- Auth ----------
+PASSWORD_MIN = 8
+_UPPER = re.compile(r"[A-Z]")
+_SPECIAL = re.compile(r"[^A-Za-z0-9\s]")
+
+
+def password_problems(pw: str) -> list[str]:
+    """Registration password policy, mirrored live in the React sign-up form."""
+    problems = []
+    if len(pw) < PASSWORD_MIN:
+        problems.append(f"at least {PASSWORD_MIN} characters")
+    if not _UPPER.search(pw):
+        problems.append("one uppercase letter")
+    if not _SPECIAL.search(pw):
+        problems.append("one special character")
+    return problems
+
+
 class RegisterIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
     email: EmailStr
-    password: str = Field(min_length=10, max_length=128)
+    password: str = Field(max_length=128)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("name is required")
+        return v
 
     @field_validator("email")
     @classmethod
     def lower(cls, v: str) -> str:  # edge case A12
         return v.lower()
 
+    @field_validator("password")
+    @classmethod
+    def strong(cls, v: str) -> str:
+        problems = password_problems(v)
+        if problems:
+            raise ValueError("password needs " + ", ".join(problems))
+        return v
+
 
 class UserOut(BaseModel):
     id: int
     email: str
+    name: str | None = None
 
 
 class TokenOut(BaseModel):

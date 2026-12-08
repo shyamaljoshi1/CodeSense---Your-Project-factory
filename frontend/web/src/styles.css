@@ -278,7 +278,7 @@ details > summary { cursor: pointer; min-height: 32px; font-weight: 600; font-si
   border: 1px solid var(--line); color: var(--muted); min-width: 0; }
 .me div { display: grid; line-height: 1.2; min-width: 0; }
 .me strong { font-size: 14px; font-weight: 600; color: var(--text); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.me span { font-size: 12px; }
+.me span { font-size: 12px; display: block; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scrim { display: none; }
 
 /* collapsed sidebar (desktop): icon rail; toggled from the top bar, remembered in localStorage */

@@ -23,6 +23,7 @@
 .si-input:focus-within > svg { color: var(--text); }
 .si-field.invalid input { border-color: var(--bad); }
 .si-error { font-size: 13px; color: var(--bad); }
+.si-req { font-size: 13px; color: var(--muted); }
 .si-eye { position: absolute; right: 8px; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; border: 0;
   background: none; color: var(--muted); }
 .si-eye:hover { background: var(--fill-2); color: var(--text); }
@@ -287,3 +288,23 @@
 .proj-list.grid .proj-actions { margin-top: auto; flex-wrap: wrap; gap: 8px; }
 .proj-list.grid .proj-actions .chip { position: absolute; top: 18px; right: 18px; }
 .proj-list.grid .proj-actions .btn { flex: 1; justify-content: center; }
+
+/* Password strength (Create account) */
+.pw-meter { display: grid; gap: 8px; margin-top: 10px; }
+.pw-bars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.pw-bars i { height: 6px; border-radius: 999px; background: var(--fill-2); transition: background-color .3s; }
+.pw-bars.s1 i:nth-child(-n + 1) { background: var(--bad); }
+.pw-bars.s2 i:nth-child(-n + 2) { background: var(--amber); }
+.pw-bars.s3 i:nth-child(-n + 3) { background: var(--lime); }
+.pw-bars.s4 i { background: var(--ok); }
+.pw-label { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.pw-label b { font-weight: 700; }
+.pw-label b.s0, .pw-label b.s1 { color: var(--bad); }
+.pw-label b.s2 { color: var(--warn); }
+.pw-label b.s3 { color: var(--link); }
+.pw-label b.s4 { color: var(--ok); }
+.pw-need { color: var(--text-2); }
+.pw-rules { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.pw-rules li { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px 4px 7px; border-radius: 999px; background: var(--bad-bg);
+  color: var(--bad); font-size: 12px; font-weight: 600; transition: background-color .25s, color .25s; }
+.pw-rules li.ok { background: var(--ok-bg); color: var(--ok); }

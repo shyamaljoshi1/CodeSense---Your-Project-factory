@@ -70,7 +70,7 @@ async function request<T>(method: string, path: string, opts: { json?: unknown; 
 
 export const api = {
   // auth
-  register: (email: string, password: string) => request<UserOut>("POST", "/api/auth/register", { json: { email, password } }),
+  register: (name: string, email: string, password: string) => request<UserOut>("POST", "/api/auth/register", { json: { name, email, password } }),
   login: (email: string, password: string) => {
     const form = new URLSearchParams({ username: email, password });
     return request<TokenOut>("POST", "/api/auth/login", { form });

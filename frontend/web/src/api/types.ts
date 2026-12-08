@@ -35,7 +35,7 @@ export type TraceStep = Record<string, unknown> & {
   note?: string;
 };
 
-export interface UserOut { id: number; email: string }
+export interface UserOut { id: number; email: string; name?: string | null }
 export interface TokenOut { access_token: string; token_type: string; expires_in: number }
 
 export type RepoStatus = "queued" | "running" | "ready" | "ready_partial" | "failed";

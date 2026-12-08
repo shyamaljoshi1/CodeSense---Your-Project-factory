@@ -81,8 +81,9 @@ if not st.session_state.get("token"):
     with mid:
         with st.container(border=True):
             st.markdown("#### Sign in")
+            name = st.text_input("Name (for registration)")
             email = st.text_input("Email")
-            pw = st.text_input("Password (min 10 characters)", type="password")
+            pw = st.text_input("Password (8+ characters, one uppercase, one special)", type="password")
             c1, c2 = st.columns(2)
             if c1.button("Login", type="primary", width="stretch"):
                 r = api("POST", "/api/auth/login", data={"username": email, "password": pw})
@@ -93,7 +94,7 @@ if not st.session_state.get("token"):
                 elif r is not None:
                     st.error(r.json().get("detail"))
             if c2.button("Register", width="stretch"):
-                r = api("POST", "/api/auth/register", json={"email": email, "password": pw})
+                r = api("POST", "/api/auth/register", json={"name": name, "email": email, "password": pw})
                 if r is not None and r.ok:
                     st.success("Registered, now log in")
                 elif r is not None:

@@ -59,7 +59,10 @@ export function AppShell() {
   };
 
   const email = user?.email ?? "";
-  const initials = (email || "?").slice(0, 2).toUpperCase();
+  const displayName = user?.name?.trim() || "";
+  const initials = displayName
+    ? displayName.split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase()
+    : (email || "?").slice(0, 2).toUpperCase();
   const statusLine = !loaded ? "Loading…" : !current ? "No project yet"
     : RUNNING.has(current.status) ? `Indexing · ${current.stage} ${Math.round(current.progress * 100)}%`
     : current.status === "failed" ? "Indexing failed"
@@ -112,7 +115,7 @@ export function AppShell() {
             <ThemeToggle variant="icon" />
             <div className="me">
               <span className="avatar" aria-hidden="true">{initials}</span>
-              <div><strong title={email}>{email}</strong><span>Signed in</span></div>
+              <div><strong title={displayName || email}>{displayName || email}</strong><span title={email}>{displayName ? email : "Signed in"}</span></div>
             </div>
             <button type="button" className="icon-btn" onClick={onLogout} aria-label="Log out" title="Log out"><IconLogout /></button>
           </div>

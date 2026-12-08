@@ -38,6 +38,7 @@ export const IconEye = (p: P) => <Svg size={19} {...p}><path d="M2.5 12S6 5.5 12
 export const IconEyeOff = (p: P) => <Svg size={19} {...p}><path d="M3 3l18 18M10.6 6a9.6 9.6 0 011.4-.1C18 5.9 21.5 12 21.5 12a17 17 0 01-2.9 3.6M6.6 6.7A17.4 17.4 0 002.5 12S6 18.1 12 18.1c1.6 0 3-.4 4.3-1M9.9 9.9a3 3 0 004.2 4.2" /></Svg>;
 export const IconList = (p: P) => <Svg size={18} {...p}><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" /></Svg>;
 export const IconGrid = (p: P) => <Svg size={18} {...p}><path d="M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z" /></Svg>;
+export const IconUser = (p: P) => <Svg size={19} {...p}><path d="M12 12a4 4 0 100-8 4 4 0 000 8zM4.5 20a7.5 7.5 0 0115 0" /></Svg>;
 export const IconX = (p: P) => <Svg size={18} {...p}><path d="M6 6l12 12M18 6L6 18" /></Svg>;
 
 /** CodeSense mark from the brand pack: a "C" around a blue dot. Black on light surfaces, white on dark (see .logo-mark in styles.css). */
