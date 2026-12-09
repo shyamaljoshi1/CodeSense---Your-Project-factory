@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ApiError } from "../api/client";
+import { ApiError, isLlmKeyError } from "../api/client";
 import type { StatusOut } from "../api/types";
 import { projectName, RUNNING, statusChip } from "../lib/format";
 
@@ -15,7 +15,8 @@ export function ErrorBanner({ error, suffix }: { error: unknown; suffix?: string
   const code = e instanceof ApiError && e.status ? `${e.status}: ` : "";
   return (
     <div role="alert" className="banner bad">
-      <span>{code}{e.message}{e instanceof ApiError && e.requestId ? ` (request ${e.requestId})` : ""}{suffix ? ` ${suffix}` : ""}</span>
+      <span>{code}{e.message}{e instanceof ApiError && e.requestId ? ` (request ${e.requestId})` : ""}{suffix ? ` ${suffix}` : ""}
+        {isLlmKeyError(error) && <> <Link to="/settings">Open Settings</Link></>}</span>
     </div>
   );
 }

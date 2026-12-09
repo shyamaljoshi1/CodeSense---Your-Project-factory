@@ -1,5 +1,6 @@
 """POST /api/repository/ingest (GitHub URL as JSON or form, or ZIP upload) and GET .../status."""
 from pathlib import Path
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -8,9 +9,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
+from ..agent.byot import llm_config_for
 from ..auth.deps import get_current_user, get_owned_repo
 from ..config import get_settings
 from ..db import get_db
+from ..indexing import code_graph, store
 from ..ingestion import pipeline
 from ..ingestion.errors import IngestError
 from ..ingestion.fetch_github import parse_github_url, validate_ref
@@ -19,6 +22,7 @@ from ..models import Repository, User
 from ..schemas import IngestOut, ProjectRenameIn, StatusOut
 
 router = APIRouter(prefix="/api/repository", tags=["repository"])
+log = logging.getLogger(__name__)
 MB = 1024 * 1024
 
 
@@ -88,6 +92,7 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
         raise HTTPException(400, "provide exactly one of github_url or file")
 
     repo_id = str(uuid.uuid4())
+    llm = llm_config_for(db, user.id)   # BYOT: images are read with the owner's Gemini key
     try:
         if github_url:
             clone_url, url_ref = parse_github_url(github_url)
@@ -96,7 +101,7 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
                               name=project_name(clone_url, ref))
             db.add(repo)
             db.commit()
-            pipeline.submit(repo_id, github_url=clone_url, ref=ref)
+            pipeline.submit(repo_id, github_url=clone_url, ref=ref, llm=llm)
         else:
             zip_path = await _save_upload(upload, repo_id)
             try:  # validate now: unsafe / corrupt ZIPs get 4xx immediately, not a failed job later
@@ -109,7 +114,7 @@ async def ingest(request: Request, db: Session = Depends(get_db), user: User = D
                               name=project_name(upload.filename or "upload.zip"))
             db.add(repo)
             db.commit()
-            pipeline.submit(repo_id, zip_path=zip_path)
+            pipeline.submit(repo_id, zip_path=zip_path, llm=llm)
     except IngestError as e:
         raise HTTPException(e.status_code, e.message)
     return IngestOut(repo_id=repo_id, status="queued")
@@ -139,6 +144,19 @@ def rename_project(repo_id: str, body: ProjectRenameIn, db: Session = Depends(ge
     r.name = body.name.strip()
     db.commit()
     return get_status(r.id, db, user)
+
+
+@router.delete("/{repo_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(repo_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Hard delete: the repository row, its chunks (with embeddings), image facts, graph edges, conversations
+    and messages, plus the cloned/extracted files. A running ingestion job for it is stopped."""
+    r = get_owned_repo(repo_id, db, user)
+    pipeline.cancel(r.id)
+    counts = store.delete_repo(db, r.id)
+    pipeline.remove_files(r.id)
+    code_graph.load_graph.cache_clear()
+    code_graph.file_graph.cache_clear()
+    log.info("user %s deleted project %s: %s", user.id, r.id[:8], counts)
 
 
 # ---------------- Images (UI picker for cross-modal analysis + thumbnails) ----------------

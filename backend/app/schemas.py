@@ -3,7 +3,7 @@ import re
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class Modality(str, Enum):
@@ -109,10 +109,28 @@ class RegisterIn(BaseModel):
         return v
 
 
+AVATAR_COUNT = 9   # web/public/avatars/1.webp .. 9.webp
+# Display names shown in the app instead of the email. Assigned at random once; users cannot change them.
+HANDLES = (
+    "Prompt Whisperer", "Token Tamer", "Neural Nomad", "Model Maverick", "Vector Voyager", "Context Crafter",
+    "Latent Legend", "Tensor Trailblazer", "Agent Architect", "Inference Ace", "Kernel Knight", "Stack Surfer",
+    "Cloud Sculptor", "Docker Drifter", "Git Guardian", "Kubernetes Captain", "API Alchemist", "Pipeline Pilot",
+    "Latency Slayer", "Runtime Ranger", "Byte Bandit", "Pixel Pioneer", "Cipher Seeker", "Logic Luminary",
+    "Quantum Quirk", "Cache Collector", "Bug Buster", "Terminal Titan", "Synth Sage", "Zero-Day Zen",
+)
+
+
 class UserOut(BaseModel):
     id: int
     email: str
     name: str | None = None
+    avatar: int | None = None
+    handle: str | None = None
+
+
+class ProfileIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")   # "handle" (or anything else) is rejected: 422
+    avatar: int = Field(ge=1, le=AVATAR_COUNT)
 
 
 class TokenOut(BaseModel):

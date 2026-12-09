@@ -9,6 +9,7 @@ from pathlib import Path
 
 from sqlalchemy import or_, update
 
+from ..agent.byot import LLMConfig, use_llm
 from ..agent.guardrails import looks_like_injection
 from ..config import get_settings
 from ..db import SessionLocal
@@ -26,10 +27,41 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ingest")  # ed
 MAX_ERRORS_KEPT = 200
 
 
+class JobCancelled(Exception):
+    """The project was deleted while its ingestion job was running."""
+
+
+_cancelled: set[str] = set()   # deleted on this machine; a teammate's job notices on its next row update
+
+
+def cancel(repo_id: str) -> None:
+    _cancelled.add(repo_id)
+
+
+def _check_cancelled(repo_id: str) -> None:
+    if repo_id in _cancelled:
+        raise JobCancelled(repo_id)
+
+
 def _update(repo_id: str, **fields) -> None:
+    _check_cancelled(repo_id)
     with SessionLocal() as db:
-        db.execute(update(Repository).where(Repository.id == repo_id).values(**fields))
+        res = db.execute(update(Repository).where(Repository.id == repo_id).values(**fields))
         db.commit()
+    if res.rowcount == 0:      # row gone: the project was deleted (maybe from another machine)
+        raise JobCancelled(repo_id)
+
+
+def _repo_exists(repo_id: str) -> bool:
+    with SessionLocal() as db:
+        return db.get(Repository, repo_id) is not None
+
+
+def remove_files(repo_id: str) -> None:
+    """Delete the project's clone / extracted files and any ZIP upload still waiting to be processed."""
+    s = get_settings()
+    shutil.rmtree(s.repos_dir / repo_id[:8], ignore_errors=True)
+    (s.uploads_dir / f"{repo_id}.zip").unlink(missing_ok=True)
 
 
 WORKER = socket.gethostname()[:200]   # jobs run in this process's threads; the DB may be shared by teammates
@@ -54,8 +86,15 @@ def mark_interrupted_jobs() -> None:
 
 
 def submit(repo_id: str, *, github_url: str | None = None, ref: str | None = None,
-           zip_path: Path | None = None) -> None:
-    _executor.submit(_run, repo_id, github_url, ref, zip_path)
+           zip_path: Path | None = None, llm: LLMConfig | None = None) -> None:
+    """llm: the owner's Gemini config (BYOT). Worker threads do not inherit the request's context,
+    so it is passed explicitly; None means images are indexed without Gemini."""
+    _executor.submit(_run_as, llm, repo_id, github_url, ref, zip_path)
+
+
+def _run_as(llm: LLMConfig | None, *args) -> None:
+    with use_llm(llm):
+        _run(*args)
 
 
 def _fetch(repo_id: str, github_url: str | None, ref: str | None, zip_path: Path | None) -> tuple[Path, str, dict]:
@@ -122,6 +161,7 @@ class Reporter:
         self._write(force=True, stage=stage, progress=STAGES[stage][0], detail=detail, **fields)
 
     def step(self, fraction: float, detail: str, force: bool = False, **fields) -> None:
+        _check_cancelled(self.repo_id)
         base, share = STAGES[self.stage]
         if self._write(force=force, progress=round(base + share * min(1.0, fraction), 3), detail=detail, **fields):
             log.info("[%s] %s: %s", self.short, self.stage, detail)
@@ -222,12 +262,30 @@ def _run(repo_id: str, github_url: str | None, ref: str | None, zip_path: Path |
         done = f"done in {rep.elapsed()}: {len(chunks)} chunks, {len(errors)} warnings"
         log.info("[%s] %s (%s)", rep.short, done, status)
         _update(repo_id, status=status, stage="done", progress=1.0, detail=done, errors=errors[:MAX_ERRORS_KEPT])
+    except JobCancelled:
+        _stop_deleted(repo_id, rep)
     except IngestError as e:
+        if not _repo_exists(repo_id):
+            return _stop_deleted(repo_id, rep)
         log.warning("[%s] failed at %s: %s", rep.short, rep.stage, e.message)
         _update(repo_id, status="failed", stage="failed", detail=f"failed at {rep.stage}: {e.message}",
                 errors=errors + [{"error": e.message}])
     except Exception as e:
+        if not _repo_exists(repo_id):   # e.g. a chunk insert hit the foreign key after the project was deleted
+            return _stop_deleted(repo_id, rep)
         log.exception("[%s] ingestion crashed at %s", rep.short, rep.stage)
         msg = f"{type(e).__name__}: {str(e)[:300]}"
         _update(repo_id, status="failed", stage="failed", detail=f"failed at {rep.stage}: {msg}",
                 errors=errors + [{"error": f"internal error at {rep.stage}: {msg}"}])
+
+
+def _stop_deleted(repo_id: str, rep: Reporter) -> None:
+    """The project was deleted mid-job: drop whatever this job wrote after the delete, and its files."""
+    log.info("[%s] project deleted during %s: job stopped", rep.short, rep.stage)
+    try:
+        with SessionLocal() as db:
+            store.delete_repo(db, repo_id)
+    except Exception:
+        log.exception("[%s] cleanup after delete failed", rep.short)
+    remove_files(repo_id)
+    _cancelled.discard(repo_id)

@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../state/auth";
+import { useLlm } from "../state/llm";
 import { useProjects } from "../state/projects";
 import { isReady, projectName, RUNNING, shortSha } from "../lib/format";
 import {
-  IconChart, IconChat, IconFolder, IconLock, IconLogout, IconSideClose, IconSideOpen, IconTests, Logo, Wordmark,
+  IconChart, IconChat, IconFolder, IconKey, IconLock, IconLogout, IconSideClose, IconSideOpen, IconTests, IconWarn, Logo, Wordmark,
 } from "./Icons";
 import { ThemeToggle } from "./ThemeToggle";
+import { AccountMenu } from "./AccountMenu";
 import { ChatHistory } from "./ChatHistory";
 import { ConversationsProvider } from "../state/conversations";
 
@@ -19,11 +21,15 @@ const TOOLS: Item[] = [
   { key: "analyze", label: "Analyze", icon: <IconChart />, gated: true },
   { key: "tests", label: "Generate tests", icon: <IconTests />, gated: true },
 ];
+const ACCOUNT: Item[] = [
+  { key: "settings", label: "Settings", icon: <IconKey />, gated: false },
+];
 
 /** Layout from the template's dashboard shell: dark pill sidebar, sticky top bar, drawer below 1100px. */
 export function AppShell() {
-  const { user, logout } = useAuth();
+  const { logout } = useAuth();
   const { get, lastId, projects, loaded } = useProjects();
+  const llm = useLlm();
   const { repoId, convId } = useParams();
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -40,7 +46,9 @@ export function AppShell() {
   };
   const current = get(repoId) ?? get(lastId) ?? projects[0];
   const locked = loaded && (!current || !isReady(current));
-  const activeKey = pathname.startsWith("/projects") ? "projects" : pathname.split("/")[3] ?? "";
+  const activeKey = pathname.startsWith("/projects") ? "projects" : pathname.startsWith("/settings") ? "settings"
+    : pathname.split("/")[3] ?? "";
+  const needsKey = llm.loaded && !llm.ready;
 
   useEffect(() => { setOpen(false); }, [pathname]);
   useEffect(() => {
@@ -49,7 +57,7 @@ export function AppShell() {
   }, [open]);
 
   const href = (key: string) =>
-    key === "projects" ? "/projects" : current ? `/p/${current.repo_id}/${key}` : "/projects";
+    key === "projects" || key === "settings" ? `/${key}` : current ? `/p/${current.repo_id}/${key}` : "/projects";
 
   // Leave the signed-in tree first (/welcome is public), so clearing the token can't bounce to /login; then settle on "/".
   const onLogout = async () => {
@@ -58,11 +66,6 @@ export function AppShell() {
     navigate("/", { replace: true });
   };
 
-  const email = user?.email ?? "";
-  const displayName = user?.name?.trim() || "";
-  const initials = displayName
-    ? displayName.split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase()
-    : (email || "?").slice(0, 2).toUpperCase();
   const statusLine = !loaded ? "Loading…" : !current ? "No project yet"
     : RUNNING.has(current.status) ? `Indexing · ${current.stage} ${Math.round(current.progress * 100)}%`
     : current.status === "failed" ? "Indexing failed"
@@ -71,7 +74,7 @@ export function AppShell() {
     : current.status === "failed" ? "var(--bad)" : "#22C55E";
 
   const navItem = (it: Item) => {
-    const isLocked = (it.gated && locked && !!current) || (loaded && !current && it.key !== "projects");
+    const isLocked = (it.gated && locked && !!current) || (loaded && !current && it.gated);
     return (
       <Link key={it.key} to={href(it.key)} className={`${activeKey === it.key ? "active" : ""} ${isLocked ? "locked" : ""}`}
         aria-current={activeKey === it.key ? "page" : undefined} title={collapsed ? it.label : undefined}>
@@ -94,7 +97,12 @@ export function AppShell() {
           )}
           <span className="nav-label">Tools</span>
           {TOOLS.map(navItem)}
+          <span className="nav-label">Account</span>
+          {ACCOUNT.map(navItem)}
         </nav>
+        <div className="side-foot">
+          <AccountMenu collapsed={collapsed} />
+        </div>
       </aside>
       {open && <div className="scrim" onClick={() => setOpen(false)} />}
 
@@ -112,15 +120,25 @@ export function AppShell() {
             </span>
           </Link>
           <div className="top-right">
+            {llm.loaded && (
+              <Link to="/settings" className={`chip ${llm.settings?.configured ? "ok" : llm.ready ? "" : "bad"}`}
+                title={llm.settings?.configured ? `Gemini key ••••${llm.settings.key_hint} · ${llm.settings.model}` : "Add your Gemini API key"}>
+                <IconKey size={14} />
+                {llm.settings?.configured ? (llm.settings.model ?? "Gemini") : llm.ready ? "Server key" : "Add Gemini key"}
+              </Link>
+            )}
             <ThemeToggle variant="icon" />
-            <div className="me">
-              <span className="avatar" aria-hidden="true">{initials}</span>
-              <div><strong title={displayName || email}>{displayName || email}</strong><span title={email}>{displayName ? email : "Signed in"}</span></div>
-            </div>
             <button type="button" className="icon-btn" onClick={onLogout} aria-label="Log out" title="Log out"><IconLogout /></button>
           </div>
         </header>
-        <main className="main" id="main"><Outlet /></main>
+        <main className="main" id="main">
+          {needsKey && activeKey !== "settings" && (
+            <div className="banner warn" role="status"><IconWarn />
+              <span>AI features need your own Gemini API key. <Link to="/settings">Add it in Settings</Link>. Indexing works without it, but diagrams are only read with a key.</span>
+            </div>
+          )}
+          <Outlet />
+        </main>
       </div>
     </div>
     </ConversationsProvider>

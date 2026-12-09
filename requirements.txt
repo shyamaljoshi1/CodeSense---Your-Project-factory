@@ -14,10 +14,12 @@ pgvector>=0.3
 # Auth
 pwdlib[argon2]>=0.2
 pyjwt>=2.8
+cryptography>=43               # encrypts users' Gemini keys at rest (BYOT)
 
 # Retrieval / indexing
 sentence-transformers>=3.0
 networkx>=3.3
+tree-sitter-language-pack>=0.9,<1  # code parsing for ~26 languages (0.x bundles all grammars: no downloads at runtime)
 rapidfuzz>=3.9
 
 # Parsing: Python ast (stdlib) for code, PyMuPDF for PDF, Pillow for images (content via Gemini vision)

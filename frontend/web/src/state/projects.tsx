@@ -12,6 +12,8 @@ interface ProjectsCtx {
   error: string | null;
   refresh: () => Promise<void>;
   upsert: (s: StatusOut) => void;
+  /** Delete on the server, then drop it from the list (and forget it as the last opened project). */
+  remove: (id: string) => Promise<void>;
   get: (id?: string | null) => StatusOut | undefined;
   lastId: string | null;
   remember: (id: string) => void;
@@ -50,6 +52,16 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const remove = useCallback(async (id: string) => {
+    await api.deleteRepo(id);
+    setProjects((ps) => ps.filter((p) => p.repo_id !== id));
+    setLastId((cur) => {
+      if (cur !== id) return cur;
+      try { localStorage.removeItem(LAST_KEY); } catch { /* ignore */ }
+      return null;
+    });
+  }, []);
+
   useEffect(() => { void refresh(); }, [refresh]);
 
   // Live status: every 3 s for each queued/running project. A failed poll keeps the last value.
@@ -72,7 +84,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <Ctx.Provider value={{ projects, loaded, error, refresh, upsert, get, lastId, remember }}>
+    <Ctx.Provider value={{ projects, loaded, error, refresh, upsert, remove, get, lastId, remember }}>
       {children}
     </Ctx.Provider>
   );

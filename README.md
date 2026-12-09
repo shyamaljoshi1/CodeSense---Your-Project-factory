@@ -27,7 +27,7 @@ The target repository's contents are not committed (`data/` is gitignored). Inge
 flowchart LR
     UI["React UI (Vite)"] --> API["FastAPI + JWT"]
     API --> F["Fetch<br/>git clone / safe unzip"]
-    F --> P["Parse + chunk<br/>ast · headings · PyMuPDF · windows"]
+    F --> P["Parse + chunk<br/>ast · tree-sitter · headings · PyMuPDF"]
     P --> I["Images<br/>Gemini vision → JSON text"]
     P & I --> E["Embed<br/>bge-small-en-v1.5"]
     E --> DB[("Neon Postgres<br/>pgvector + full-text + code graph")]
@@ -38,7 +38,7 @@ flowchart LR
     L --> V["Verify / abstain"] --> UI
 ```
 
-1. **Ingest:** fetch the repo, skip junk and secrets, and parse each file. Python: `ast` (one chunk per function or class, with line numbers). Markdown: heading sections. PDF: PyMuPDF pages. Other files: small parsers.
+1. **Ingest:** fetch the repo, skip junk and secrets, and parse each file. Python: `ast`; about 26 other languages (TS/JS, Java, Go, Rust, C/C++, C#, Ruby, PHP, Kotlin, Swift, Scala, …): **tree-sitter**. Both give one chunk per function, method or class with exact line numbers, plus imports, calls and base classes for the code graph; code outside definitions is kept as line windows. Markdown: heading sections. PDF: PyMuPDF pages. Other files: small parsers.
 2. **Images:** Gemini turns each diagram or screenshot into JSON (components, edges, visible text), which is stored as searchable text.
 3. **Index:** embed every chunk locally with `bge-small-en-v1.5` and store it in Neon (pgvector, full-text search, import/call edges).
 4. **Ask:** combine vector and keyword search; the agent runs the tools for the question type; Gemini answers only from the evidence; the verifier checks citations or abstains.
@@ -91,10 +91,10 @@ python eval/run_eval.py --email <email> --password <pw> --repo-id <target_id> --
 pytest -q   # 58 tests: zip safety, URL validation, parsers, guards, log mapping, eval metrics, test-gen safety
 ```
 
-**Stack:** FastAPI · React 18 + Vite + TypeScript (Streamlit kept as a fallback UI) · Neon Postgres + pgvector · Google Gemini · sentence-transformers.
+**Stack:** FastAPI · React 18 + Vite + TypeScript · Neon Postgres + pgvector · Google Gemini (bring your own key) · sentence-transformers · tree-sitter.
 
 ## Local setup
-Requirements: Python 3.12, Node.js 18+, Git, a Neon connection string, a Gemini API key.
+Requirements: Python 3.12, Node.js 18+, Git, a Neon connection string. Each user brings their own Gemini API key (see BYOT below).
 
 ```bash
 # 1. Create the environment (Windows)
@@ -106,9 +106,9 @@ py -3.12 -m venv .venv
 pip install -r requirements.txt
 
 # 3. Configure: copy .env.example to .env (Windows: copy, macOS/Linux: cp), then set
-#    DATABASE_URL (Neon), GEMINI_API_KEY, HF_TOKEN (optional), JWT_SECRET
+#    DATABASE_URL (Neon), JWT_SECRET, KEY_ENCRYPTION_SECRET, HF_TOKEN (optional)
 copy .env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # use the output as JWT_SECRET
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # run twice: JWT_SECRET and KEY_ENCRYPTION_SECRET
 
 # 4. Run the backend (creates tables in Neon) → http://localhost:8000/docs
 uvicorn backend.app.main:app --reload --reload-dir backend --port 8000
@@ -121,9 +121,20 @@ npm run dev
 #    so the backend needs no CORS change. It also serves eval/results/report_<repo_id>.md to the Evaluation screen.
 #    Production build: npm run build, then npm run preview → http://localhost:4173
 #    Light and dark themes: toggle in the sidebar (follows the system setting until you choose).
-# 5b. (optional) The older Streamlit UI still works → http://localhost:8501
-#    streamlit run frontend/streamlit_app.py
 
-# 6. Run the tests, then the evaluation (see "Evaluation" above)
+# 6. Sign in, open Settings and paste your Gemini API key (https://aistudio.google.com/apikey)
+
+# 7. Run the tests, then the evaluation (see "Evaluation" above)
 pytest -q
 ```
+
+## BYOT: bring your own Gemini key
+- After signing in, each user adds **their own Gemini API key** in **Settings**. The backend checks it with one small call to Google, encrypts it (Fernet, `KEY_ENCRYPTION_SECRET`) and stores it in `user_llm_keys`. The API never returns it; the UI shows only the last 4 characters.
+- Every AI step for that user (chat, analysis, test generation, reading diagrams during indexing) uses their key, model and quota. Without a key, indexing still works (images are indexed by name only) and AI endpoints answer **428** `llm_key_missing`.
+- Endpoints: `GET/PUT/DELETE /api/settings/llm`, `GET /api/settings/llm/models`.
+- Local development or eval runs can use one server key instead: `ALLOW_SERVER_LLM_KEY=true` + `GEMINI_API_KEY`. Keep it **off** in deployment.
+
+## Deployment notes
+- **Backend:** set `DATABASE_URL`, `JWT_SECRET`, `KEY_ENCRYPTION_SECRET` (identical on every instance, never rotated without asking users to re-enter keys), `ALLOW_SERVER_LLM_KEY=false`, and `CORS_ORIGINS` with the web app's origin (e.g. `https://codesense.example.com`). Serve it over **HTTPS** only: keys and tokens travel in requests. Run without `--reload`, and give `DATA_DIR` a persistent disk (cloned repos are read again for images and file views).
+- **Web app:** `npm run build` and host `frontend/web/dist` on any static host. If the API is on another origin, build with `VITE_API_BASE_URL=https://api.example.com npm run build`.
+- Several API instances can run behind a load balancer: keys and jobs live in Postgres. An ingestion job runs on the instance that accepted it.

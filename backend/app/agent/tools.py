@@ -212,12 +212,13 @@ def ensure_image_facts(db: Session, repo_id: str, chunk: Chunk) -> tuple[dict | 
     facts = get_image_facts(db, repo_id, chunk)
     if facts:
         return facts, "cached at ingestion"
+    from ..agent.byot import LLMKeyMissing
     from ..agent.llm import LLMBadRequest, LLMUnavailable
     from ..multimodal.vision import extract_one
     context = "; ".join((chunk.extra or {}).get("referenced_from", []))
     try:
         f, sha = extract_one(safe_path(repo_root(db, repo_id), chunk.path), context)
-    except (ValueError, LLMUnavailable, LLMBadRequest) as e:
+    except (ValueError, LLMUnavailable, LLMBadRequest, LLMKeyMissing) as e:
         return None, f"vision extraction failed: {str(e)[:150]}"
     facts = f.model_dump(by_alias=True)
     db.add(ImageFact(repo_id=repo_id, image_ref=chunk.path, sha256=sha, kind=f.kind, facts=facts))

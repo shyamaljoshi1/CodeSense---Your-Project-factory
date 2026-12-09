@@ -5,7 +5,7 @@ from collections.abc import Callable
 from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.orm import Session
 
-from ..models import Chunk, CodeEdge, ImageFact
+from ..models import ChatMessage, Chunk, CodeEdge, Conversation, ImageFact, Repository
 from ..schemas import ChunkIn
 from .embedder import embed_texts, embedding_input
 from .tokenize import build_search_text, query_tokens, strip_invisible
@@ -23,6 +23,23 @@ def clear_repo(db: Session, repo_id: str) -> None:
     for model in (Chunk, CodeEdge, ImageFact):
         db.execute(delete(model).where(model.repo_id == repo_id))
     db.commit()
+
+
+def delete_repo(db: Session, repo_id: str) -> dict[str, int]:
+    """Hard-delete a project and everything derived from it, in one transaction.
+    The foreign keys cascade too, but deleting explicitly also covers tables created before ON DELETE CASCADE
+    was declared, and gives counts for the log. Embeddings live in chunks.embedding, so they go with the chunks."""
+    conv_ids = select(Conversation.id).where(Conversation.repo_id == repo_id).scalar_subquery()
+    counts = {
+        "chat_messages": db.execute(delete(ChatMessage).where(ChatMessage.conversation_id.in_(conv_ids))).rowcount,
+        "conversations": db.execute(delete(Conversation).where(Conversation.repo_id == repo_id)).rowcount,
+        "image_facts": db.execute(delete(ImageFact).where(ImageFact.repo_id == repo_id)).rowcount,
+        "code_edges": db.execute(delete(CodeEdge).where(CodeEdge.repo_id == repo_id)).rowcount,
+        "chunks": db.execute(delete(Chunk).where(Chunk.repo_id == repo_id)).rowcount,
+        "repositories": db.execute(delete(Repository).where(Repository.id == repo_id)).rowcount,
+    }
+    db.commit()
+    return counts
 
 
 BATCH = 128  # embed + insert per batch: rows appear in Neon while the job runs, a failure keeps what is done

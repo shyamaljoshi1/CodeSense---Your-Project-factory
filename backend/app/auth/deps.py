@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
+from ..agent.byot import LLMConfig, LLMKeyMissing, llm_config_for
 from ..db import get_db
 from ..models import Repository, TokenDenylist, User
 from .security import decode_token
@@ -60,3 +61,11 @@ def require_ready(repo: Repository) -> None:
     if repo.status not in READY_STATES:
         raise HTTPException(status_code=409, detail={"message": "repository not ready",
                                                      "status": repo.status, "stage": repo.stage})
+
+
+def require_llm(db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> LLMConfig:
+    """BYOT: the caller's Gemini config. Raises LLMKeyMissing (-> 428 with code llm_key_missing) if none is saved."""
+    cfg = llm_config_for(db, user.id)
+    if cfg is None:
+        raise LLMKeyMissing("Add your Gemini API key in Settings to use AI features.")
+    return cfg

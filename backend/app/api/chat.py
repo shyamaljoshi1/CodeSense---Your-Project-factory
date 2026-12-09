@@ -12,7 +12,10 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..agent.agent import answer_question, answer_question_events
-from ..agent.llm import LLMBadRequest, LLMUnavailable
+from ..agent.byot import LLMConfig, LLMKeyInvalid, bind_iter, use_llm
+from ..agent.llm import LLMBadRequest, LLMRateLimited, LLMUnavailable
+from ..auth.deps import require_llm
+from .llm_errors import MODEL_REJECTED, unavailable_msg as _unavailable_msg
 from ..auth.deps import get_current_user, get_owned_repo, require_ready
 from ..db import SessionLocal, get_db
 from ..models import Repository, User
@@ -24,17 +27,19 @@ log = logging.getLogger(__name__)
 
 
 @router.post("/chat", response_model=ChatOut)
-def chat(body: ChatIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def chat(body: ChatIn, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+         llm: LLMConfig = Depends(require_llm)):
     repo = get_owned_repo(body.repo_id, db, user)
     require_ready(repo)
     conv = get_owned_conversation(body.conversation_id, db, user, repo.id) if body.conversation_id else None
     past = history(db, conv) if conv else []
     try:
-        result = answer_question(db, repo.id, body.question, body.top_k, history=past)
-    except LLMUnavailable:
-        raise HTTPException(503, "LLM provider unavailable, try again shortly")
+        with use_llm(llm):
+            result = answer_question(db, repo.id, body.question, body.top_k, history=past)
+    except LLMUnavailable as e:                                                                  # C13
+        raise HTTPException(429 if isinstance(e, LLMRateLimited) else 503, _unavailable_msg(e))
     except LLMBadRequest:
-        raise HTTPException(502, "LLM request rejected: check LLM_MODEL / GEMINI_API_KEY")       # C13
+        raise HTTPException(502, MODEL_REJECTED)
     out = ChatOut(**result)
     if conv is None:
         conv = create_conversation(db, repo, user, None)
@@ -43,7 +48,8 @@ def chat(body: ChatIn, db: Session = Depends(get_db), user: User = Depends(get_c
 
 
 @router.post("/chat/stream")
-def chat_stream(body: ChatIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def chat_stream(body: ChatIn, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+                llm: LLMConfig = Depends(require_llm)):
     """Same as /api/chat, streamed as NDJSON: {"type":"status"|"partial"|"final"|"error", ...}, one per line.
     The final event carries the ChatOut fields plus conversation_id / message_id. Nothing is saved on error."""
     repo = get_owned_repo(body.repo_id, db, user)          # 401/403/404/409 before the stream starts
@@ -68,15 +74,20 @@ def chat_stream(body: ChatIn, db: Session = Depends(get_db), user: User = Depend
                 message_id = save_turn(s, c, body.question, out.model_dump(mode="json"))
                 final = out.model_copy(update={"conversation_id": c.id, "message_id": message_id})
                 yield line({"type": "final", "result": final.model_dump(mode="json")})
+        except LLMKeyInvalid as e:
+            yield line({"type": "error", "status": 400, "code": "llm_key_invalid", "detail": str(e)})
+        except LLMRateLimited as e:
+            yield line({"type": "error", "status": 429, "detail": f"{e}. Wait a minute and try again."})
         except LLMUnavailable:
-            yield line({"type": "error", "status": 503, "detail": "LLM provider unavailable, try again shortly"})
+            yield line({"type": "error", "status": 503, "detail": "Gemini is unavailable right now, try again shortly"})
         except LLMBadRequest:
-            yield line({"type": "error", "status": 502, "detail": "LLM request rejected: check LLM_MODEL / GEMINI_API_KEY"})
+            yield line({"type": "error", "status": 502, "code": "llm_model_rejected",
+                        "detail": "Gemini rejected the request: pick another model in Settings"})
         except Exception:
             log.exception("chat stream failed")
             yield line({"type": "error", "status": 500, "detail": "internal error while answering"})
         finally:
             s.close()
 
-    return StreamingResponse(events(), media_type="application/x-ndjson",
+    return StreamingResponse(bind_iter(events(), llm), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

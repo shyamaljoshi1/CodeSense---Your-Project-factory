@@ -10,10 +10,15 @@ SENSITIVE = re.compile(r"(^\.env(\..*)?$|\.pem$|\.key$|^id_rsa|^id_ed25519|\.p12
 GENERATED = re.compile(r"(\.min\.(js|css)$|^package-lock\.json$|^yarn\.lock$|^pnpm-lock\.yaml$|^poetry\.lock$|"
                        r"^Pipfile\.lock$|^composer\.lock$|^Cargo\.lock$|\.map$)")
 
-CODE_EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".ts": "typescript",
-            ".tsx": "typescript", ".java": "java", ".go": "go", ".cpp": "cpp", ".cc": "cpp", ".c": "c",
-            ".h": "c", ".hpp": "cpp", ".cs": "csharp", ".php": "php", ".rb": "ruby", ".rs": "rust",
-            ".kt": "kotlin", ".swift": "swift", ".vue": "vue", ".html": "html"}
+CODE_EXT = {".py": "python", ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+            ".jsx": "javascript", ".ts": "typescript", ".mts": "typescript", ".cts": "typescript",
+            ".tsx": "typescript", ".java": "java", ".go": "go", ".rs": "rust", ".c": "c", ".h": "c",
+            ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp", ".hxx": "cpp",
+            ".cs": "csharp", ".php": "php", ".rb": "ruby", ".kt": "kotlin", ".kts": "kotlin", ".swift": "swift",
+            ".scala": "scala", ".sc": "scala", ".lua": "lua", ".sh": "bash", ".bash": "bash", ".r": "r",
+            ".dart": "dart", ".ex": "elixir", ".exs": "elixir", ".hs": "haskell", ".ml": "ocaml", ".pl": "perl",
+            ".pm": "perl", ".jl": "julia", ".zig": "zig", ".groovy": "groovy", ".gradle": "groovy",
+            ".m": "objc", ".vue": "vue", ".svelte": "svelte", ".html": "html"}
 DOC_EXT = {".md", ".rst", ".txt"}
 CONFIG_EXT = {".yaml", ".yml", ".json", ".toml", ".ini", ".cfg"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".svg"}

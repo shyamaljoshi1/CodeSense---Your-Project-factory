@@ -15,6 +15,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent.guardrails import looks_like_injection
+from ..agent.byot import LLMKeyInvalid, LLMKeyMissing, has_llm
 from ..agent.llm import LLMBadRequest, LLMRateLimited, LLMUnavailable, vision_json
 from ..config import get_settings
 from ..schemas import ChunkIn, Modality
@@ -103,8 +104,10 @@ def extract_one(path: Path, context: str = "") -> tuple[ImageFacts, str]:
     Returns (facts, sha256). Raises ValueError if the image cannot be read or the answer is not valid JSON,
     LLMUnavailable / LLMBadRequest if Gemini cannot be reached."""
     s = get_settings()
-    if not s.VISION_ENABLED or not s.LLM_API_KEY or s.LLM_API_KEY.startswith("your-"):
-        raise ValueError("vision disabled (VISION_ENABLED=false or GEMINI_API_KEY not set)")
+    if not s.VISION_ENABLED:
+        raise ValueError("vision disabled (VISION_ENABLED=false)")
+    if not has_llm():
+        raise LLMKeyMissing("Add your Gemini API key in Settings to read images.")
     if path.suffix.lower() not in RASTER:
         raise ValueError("only PNG/JPG/WEBP images can be sent to the vision model")
     loaded = _load_image(path, s.VISION_MAX_SIDE)
@@ -147,8 +150,9 @@ def enrich_images(repo_id: str, root: Path, chunks: list[ChunkIn], errors: list[
     images = [c for c in chunks if c.modality == Modality.image and Path(c.path).suffix.lower() in RASTER]
     if not images or not s.VISION_ENABLED:
         return
-    if not s.LLM_API_KEY or s.LLM_API_KEY.startswith("your-"):
-        errors.append({"path": "*", "error": "vision disabled: GEMINI_API_KEY not set (images indexed by name only)"})
+    if not has_llm():
+        errors.append({"path": "*", "error": "images indexed by name only: add your Gemini API key in Settings "
+                                             "and re-ingest to let Gemini read diagrams"})
         return
     selected = sorted((c for c in images if is_vision_candidate(c)), key=_priority)[: s.MAX_IMAGES_VLM]
     if len(images) > len(selected):
@@ -173,6 +177,9 @@ def enrich_images(repo_id: str, root: Path, chunks: list[ChunkIn], errors: list[
                 facts = ImageFacts.model_validate(vision_json(VISION_PROMPT, data, mime, context))
             except (ValidationError, ValueError) as e:                      # V1: no retry, keep local text
                 errors.append({"path": c.path, "error": f"vision JSON invalid: {str(e)[:120]}"})
+            except LLMKeyInvalid as e:                                      # stop: every call would fail
+                errors.append({"path": c.path, "error": f"vision stopped: {e}"})
+                return
             except LLMRateLimited:                                          # stop: more calls only add 429s
                 errors.append({"path": c.path, "error": "vision stopped: Gemini rate limit (429); "
                                "remaining images indexed locally"})

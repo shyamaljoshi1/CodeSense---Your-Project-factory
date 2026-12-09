@@ -10,7 +10,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .api import analyze, chat, conversations, repository, tests_gen
+from .agent.byot import LLMKeyInvalid, LLMKeyMissing
+from .api import analyze, chat, conversations, repository, settings as settings_api, tests_gen
 from .auth import routes as auth_routes
 from .config import get_settings
 from .db import init_db
@@ -45,6 +46,11 @@ async def lifespan(app: FastAPI):
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
     init_db()
     mark_interrupted_jobs()  # edge case O1
+    if not settings.KEY_ENCRYPTION_SECRET:
+        log.warning("KEY_ENCRYPTION_SECRET is not set: users' Gemini keys are encrypted with a key derived "
+                    "from JWT_SECRET. Set a dedicated secret before deploying.")
+    if settings.ALLOW_SERVER_LLM_KEY:
+        log.warning("ALLOW_SERVER_LLM_KEY=true: users without their own key use the server Gemini key")
     log.info("loading embedding model %s ...", settings.EMBED_MODEL)
     await asyncio.to_thread(warm_up)  # load before serving: no first-use import inside ingest threads
     log.info("embedding model ready")
@@ -59,6 +65,17 @@ app.add_middleware(
     allow_origins=[o.strip() for o in get_settings().CORS_ORIGINS.split(",") if o.strip()],
     allow_methods=["*"], allow_headers=["*"],
 )
+
+
+@app.exception_handler(LLMKeyMissing)
+async def llm_key_missing_handler(_: Request, exc: LLMKeyMissing):
+    """BYOT: the user has not saved a Gemini key yet. 428 + code so the UI can send them to Settings."""
+    return JSONResponse(status_code=428, content={"detail": str(exc), "code": "llm_key_missing"})
+
+
+@app.exception_handler(LLMKeyInvalid)
+async def llm_key_invalid_handler(_: Request, exc: LLMKeyInvalid):
+    return JSONResponse(status_code=400, content={"detail": str(exc), "code": "llm_key_invalid"})
 
 
 @app.exception_handler(RequestValidationError)
@@ -89,3 +106,4 @@ app.include_router(chat.router)
 app.include_router(conversations.router)
 app.include_router(analyze.router)
 app.include_router(tests_gen.router)
+app.include_router(settings_api.router)

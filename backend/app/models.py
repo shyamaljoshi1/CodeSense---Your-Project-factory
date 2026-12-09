@@ -20,6 +20,8 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     name: Mapped[str | None] = mapped_column(String(100), nullable=True)  # null for accounts made before names
+    avatar: Mapped[int | None] = mapped_column(Integer, nullable=True)     # 1..AVATAR_COUNT, picked at random first
+    handle: Mapped[str | None] = mapped_column(String(40), nullable=True)  # display name from HANDLES, random, fixed
     password_hash: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -29,6 +31,21 @@ class TokenDenylist(Base):
     jti: Mapped[str] = mapped_column(String(64), primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+
+
+class UserLLMKey(Base):
+    """BYOT: one Gemini key per user, encrypted with Fernet (KEY_ENCRYPTION_SECRET). The plain key is never stored,
+    returned by the API or logged; key_hint (last 4 chars) is what the UI shows."""
+    __tablename__ = "user_llm_keys"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(20), default="gemini")
+    key_encrypted: Mapped[str] = mapped_column(Text)
+    key_hint: Mapped[str] = mapped_column(String(8))
+    model: Mapped[str] = mapped_column(String(100))
+    fast_model: Mapped[str] = mapped_column(String(100))
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 class Repository(Base):
     __tablename__ = "repositories"

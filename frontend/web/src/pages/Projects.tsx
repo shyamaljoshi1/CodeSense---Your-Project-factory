@@ -113,10 +113,18 @@ function NewProjectDialog({ open, onClose, onCreated }: { open: boolean; onClose
 }
 
 function ProjectRow({ p, selected, onSelect }: { p: StatusOut; selected: boolean; onSelect: () => void }) {
-  const { upsert } = useProjects();
+  const { upsert, remove } = useProjects();
   const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [name, setName] = useState(projectName(p));
   const [error, setError] = useState<unknown>(null);
+
+  const doDelete = async () => {
+    setDeleting(true); setError(null);
+    try { await remove(p.repo_id); }   // the row unmounts on success
+    catch (e) { setError(e); setDeleting(false); setConfirming(false); }
+  };
 
   const save = async () => {
     const n = name.trim();
@@ -150,11 +158,29 @@ function ProjectRow({ p, selected, onSelect }: { p: StatusOut; selected: boolean
         {!editing && (
           <div className="row proj-actions" onClick={(e) => e.stopPropagation()}>
             <StatusChip status={p.status} stage={p.stage} />
-            <button type="button" className="btn btn-s btn-sm" onClick={() => setEditing(true)}>Rename</button>
+            <button type="button" className="btn btn-s btn-sm" onClick={() => setEditing(true)} disabled={deleting}>Rename</button>
+            <button type="button" className="btn btn-s btn-sm btn-danger" onClick={() => setConfirming(true)}
+              disabled={deleting || confirming} title="Delete this project">Delete</button>
             {isReady(p) && <Link className="btn btn-p btn-sm" to={`/p/${p.repo_id}/chat`}>Open</Link>}
           </div>
         )}
       </div>
+      {confirming && (
+        <div className="banner bad proj-confirm" role="alertdialog" aria-label={`Delete ${projectName(p)}`}
+          onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key === "Escape" && !deleting) setConfirming(false); }}>
+          <span>
+            Delete <b>{projectName(p)}</b> <span className="mono xs">({p.repo_id.slice(0, 8)})</span> permanently?
+            Only this project is deleted, other projects from the same repository are kept. This removes its index (chunks, embeddings, code graph, image facts),
+            all its chats and the downloaded files.{RUNNING.has(p.status) ? " Indexing in progress is stopped." : ""} This cannot be undone.
+          </span>
+          <div className="row">
+            <button type="button" className="btn btn-sm btn-danger-solid" autoFocus onClick={() => void doDelete()} disabled={deleting}>
+              {deleting ? "Deleting…" : "Delete permanently"}
+            </button>
+            <button type="button" className="btn btn-s btn-sm" onClick={() => setConfirming(false)} disabled={deleting}>Cancel</button>
+          </div>
+        </div>
+      )}
       {RUNNING.has(p.status) && (
         <div className="progress live" aria-label="Indexing progress"><div style={{ width: `${Math.round(p.progress * 100)}%` }} /></div>
       )}

@@ -20,8 +20,13 @@ class Settings(BaseSettings):
 
     # Google Gemini through its OpenAI-compatible endpoint (the openai SDK works unchanged)
     LLM_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    # Gemini API key from Google AI Studio (.env: GEMINI_API_KEY; LLM_API_KEY also accepted)
+    # BYOT: every user saves their own Gemini key in Settings (stored encrypted). The server key below is
+    # only used when ALLOW_SERVER_LLM_KEY=true (local development / eval runs); keep it off in deployment.
     LLM_API_KEY: str = Field(default="", validation_alias=AliasChoices("GEMINI_API_KEY", "LLM_API_KEY"))
+    ALLOW_SERVER_LLM_KEY: bool = False
+    # Secret that encrypts users' Gemini keys at rest. Set a long random value in production and never
+    # change it (changing it makes saved keys unreadable: users must enter them again). Empty: derived from JWT_SECRET.
+    KEY_ENCRYPTION_SECRET: str = ""
     # Hugging Face token: optional, avoids anonymous rate limits when downloading the embedding model
     HF_TOKEN: str = ""
     LLM_MODEL: str = "gemini-3-flash-preview"        # answers, analysis, test generation
@@ -47,7 +52,7 @@ class Settings(BaseSettings):
     VISION_MAX_SIDE: int = 1600
     CLONE_TIMEOUT_S: int = 180
 
-    CORS_ORIGINS: str = "http://localhost:8501"
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:8501"  # add your deployed web origin
 
     @property
     def sqlalchemy_url(self) -> str:

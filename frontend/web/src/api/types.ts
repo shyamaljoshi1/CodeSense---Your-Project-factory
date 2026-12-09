@@ -35,7 +35,7 @@ export type TraceStep = Record<string, unknown> & {
   note?: string;
 };
 
-export interface UserOut { id: number; email: string; name?: string | null }
+export interface UserOut { id: number; email: string; name?: string | null; avatar?: number | null; handle?: string | null }
 export interface TokenOut { access_token: string; token_type: string; expires_in: number }
 
 export type RepoStatus = "queued" | "running" | "ready" | "ready_partial" | "failed";
@@ -127,4 +127,17 @@ export type StreamEvent =
   | { type: "status"; text: string }
   | { type: "partial"; text: string }
   | { type: "final"; result: ChatResult }
-  | { type: "error"; status: number; detail: string };
+  | { type: "error"; status: number; detail: string; code?: string };
+
+/** GET/PUT /api/settings/llm (BYOT). The key itself is never sent back. */
+export interface LLMSettings {
+  provider: "gemini";
+  configured: boolean;
+  key_hint: string | null;
+  model: string | null;
+  fast_model: string | null;
+  verified_at: string | null;
+  server_fallback: boolean;
+  needs_reentry: boolean;
+  models: string[];
+}

@@ -29,6 +29,8 @@ def init_db() -> None:
         conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS name varchar(200)"))
         conn.execute(text("ALTER TABLE repositories ADD COLUMN IF NOT EXISTS worker varchar(255)"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS name varchar(100)"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar integer"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS handle varchar(40)"))
     _check_embed_dim()
 
 
