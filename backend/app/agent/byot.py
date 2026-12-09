@@ -97,16 +97,8 @@ def mask(api_key: str) -> str:
 
 
 # ---------- per-request / per-job config ----------
-def server_config() -> LLMConfig | None:
-    s = get_settings()
-    if not s.ALLOW_SERVER_LLM_KEY or not s.LLM_API_KEY or s.LLM_API_KEY.startswith("your-"):
-        return None
-    return LLMConfig(api_key=s.LLM_API_KEY, model=s.LLM_MODEL, fast_model=s.LLM_FAST_MODEL,
-                     vision_model=s.VLM_MODEL, source="server")
-
-
 def llm_config_for(db: Session, user_id: int) -> LLMConfig | None:
-    """The user's saved key (decrypted), else the server key if ALLOW_SERVER_LLM_KEY, else None."""
+    """The user's saved key (decrypted), else None: there is no server key (BYOT only)."""
     from ..models import UserLLMKey
     row = db.get(UserLLMKey, user_id)
     if row is not None:
@@ -115,21 +107,19 @@ def llm_config_for(db: Session, user_id: int) -> LLMConfig | None:
             return LLMConfig(api_key=key, model=row.model, fast_model=row.fast_model, vision_model=row.model,
                              source="user", user_id=user_id)
         log.warning("user %s: saved Gemini key cannot be decrypted (KEY_ENCRYPTION_SECRET changed?)", user_id)
-    return server_config()
+    return None
 
 
 def current() -> LLMConfig:
     """Config for the LLM call being made now. Raises LLMKeyMissing when none is active."""
     cfg = _current.get()
     if cfg is None:
-        cfg = server_config()
-    if cfg is None:
         raise LLMKeyMissing("Add your Gemini API key in Settings to use AI features.")
     return cfg
 
 
 def has_llm() -> bool:
-    return _current.get() is not None or server_config() is not None
+    return _current.get() is not None
 
 
 @contextmanager

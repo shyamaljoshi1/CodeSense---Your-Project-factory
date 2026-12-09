@@ -41,16 +41,23 @@ function evalReports(): Plugin {
   };
 }
 
+/** Frontend env lives in frontend/web/.env (see .env.example). Only VITE_* variables reach the browser bundle. */
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, path.resolve(__dirname, "../.."), "");
-  const target = env.API_BASE_URL || "http://localhost:8000";
-  const proxy = {
-    "/api": { target, changeOrigin: true },
-    "/health": { target, changeOrigin: true },
-  };
+  const env = { ...loadEnv(mode, __dirname, "VITE_"), ...pickVite(process.env) };
+  const api = (env.VITE_API_BASE_URL ?? "").trim();
+  if (!/^https?:\/\/[^\s/]+/i.test(api)) {
+    throw new Error(
+      "VITE_API_BASE_URL is not set (or not an http(s) URL). Set it to the backend URL in frontend/web/.env, " +
+      "e.g. VITE_API_BASE_URL=http://localhost:8000, or in your host's build environment variables.",
+    );
+  }
   return {
     plugins: [react(), evalReports()],
-    server: { port: 5173, proxy },
-    preview: { port: 4173, proxy },
+    server: { port: 5173 },
+    preview: { port: 4173 },
   };
 });
+
+function pickVite(src: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(src).filter(([k, v]) => k.startsWith("VITE_") && v !== undefined)) as Record<string, string>;
+}

@@ -105,20 +105,21 @@ py -3.12 -m venv .venv
 # 2. Install dependencies
 pip install -r requirements.txt
 
-# 3. Configure: copy .env.example to .env (Windows: copy, macOS/Linux: cp), then set
-#    DATABASE_URL (Neon), JWT_SECRET, KEY_ENCRYPTION_SECRET, HF_TOKEN (optional)
-copy .env.example .env
+# 3. Configure the backend: copy backend/.env.example to backend/.env (Windows: copy, macOS/Linux: cp),
+#    then set DATABASE_URL (Neon), JWT_SECRET, KEY_ENCRYPTION_SECRET and CORS_ORIGINS
+copy backend\.env.example backend\.env
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # run twice: JWT_SECRET and KEY_ENCRYPTION_SECRET
 
 # 4. Run the backend (creates tables in Neon) → http://localhost:8000/docs
 uvicorn backend.app.main:app --reload --reload-dir backend --port 8000
 
-# 5. Run the React UI (in a second terminal) → http://localhost:5173
+# 5. Configure and run the React UI (in a second terminal) → http://localhost:5173
 cd frontend/web
+copy .env.example .env      # VITE_API_BASE_URL=http://localhost:8000 (the backend URL)
 npm install
 npm run dev
-#    The dev server proxies /api and /health to API_BASE_URL from the root .env (default http://localhost:8000),
-#    so the backend needs no CORS change. It also serves eval/results/report_<repo_id>.md to the Evaluation screen.
+#    The web app calls the backend at VITE_API_BASE_URL; http://localhost:5173 is in the backend's default
+#    CORS_ORIGINS. The dev server also serves eval/results/report_<repo_id>.md to the Evaluation screen.
 #    Production build: npm run build, then npm run preview → http://localhost:4173
 #    Light and dark themes: toggle in the sidebar (follows the system setting until you choose).
 
@@ -132,9 +133,27 @@ pytest -q
 - After signing in, each user adds **their own Gemini API key** in **Settings**. The backend checks it with one small call to Google, encrypts it (Fernet, `KEY_ENCRYPTION_SECRET`) and stores it in `user_llm_keys`. The API never returns it; the UI shows only the last 4 characters.
 - Every AI step for that user (chat, analysis, test generation, reading diagrams during indexing) uses their key, model and quota. Without a key, indexing still works (images are indexed by name only) and AI endpoints answer **428** `llm_key_missing`.
 - Endpoints: `GET/PUT/DELETE /api/settings/llm`, `GET /api/settings/llm/models`.
-- Local development or eval runs can use one server key instead: `ALLOW_SERVER_LLM_KEY=true` + `GEMINI_API_KEY`. Keep it **off** in deployment.
+- There is no server Gemini key: the backend has no `GEMINI_API_KEY` setting. For evaluation runs, sign in as the eval user once and save a key in Settings.
 
-## Deployment notes
-- **Backend:** set `DATABASE_URL`, `JWT_SECRET`, `KEY_ENCRYPTION_SECRET` (identical on every instance, never rotated without asking users to re-enter keys), `ALLOW_SERVER_LLM_KEY=false`, and `CORS_ORIGINS` with the web app's origin (e.g. `https://codesense.example.com`). Serve it over **HTTPS** only: keys and tokens travel in requests. Run without `--reload`, and give `DATA_DIR` a persistent disk (cloned repos are read again for images and file views).
-- **Web app:** `npm run build` and host `frontend/web/dist` on any static host. If the API is on another origin, build with `VITE_API_BASE_URL=https://api.example.com npm run build`.
+## Environment variables
+Backend and web app are configured separately. Each has an example file listing every variable.
+
+| Where | File (local) | Variables |
+|---|---|---|
+| Backend (FastAPI) | `backend/.env` from [`backend/.env.example`](backend/.env.example) | **Required:** `DATABASE_URL`, `JWT_SECRET`, `KEY_ENCRYPTION_SECRET`, `CORS_ORIGINS`. Optional: `JWT_EXPIRE_MINUTES`, `DATA_DIR`, `HF_TOKEN`, model, embedding, ingestion and vision limits |
+| Web app (React) | `frontend/web/.env` from [`frontend/web/.env.example`](frontend/web/.env.example) | **Required:** `VITE_API_BASE_URL` (the backend URL) |
+
+- Gemini keys are not environment variables: each user saves their own in Settings (BYOT).
+- Environment variables set on the host override the `.env` files. A `.env` in the repository root is still read by the backend for older setups; `backend/.env` wins over it.
+- `VITE_*` values are compiled into the web bundle and are public: never put secrets there. Change them, then rebuild.
+
+## Deployment
+1. **Backend** (Render, Railway, Fly.io, a VM ...):
+   - Start command: `uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT` (no `--reload`), from the repository root after `pip install -r requirements.txt`.
+   - Set the four required backend variables in the host's settings. `KEY_ENCRYPTION_SECRET` must be identical on every instance and never rotated (saved keys become unreadable).
+   - Set `CORS_ORIGINS` to the web app's URL, e.g. `https://codesense.vercel.app` (comma-separate several; no trailing slash).
+   - Give `DATA_DIR` a persistent disk: cloned repositories are read again for images and file views.
+   - Serve it over **HTTPS** only: keys and tokens travel in requests. Check `https://<backend>/health`.
+2. **Web app** (Vercel, Netlify, Cloudflare Pages ...): root directory `frontend/web`, build command `npm run build`, output `dist`, and the build variable `VITE_API_BASE_URL=https://<your-backend-url>`. The build stops with an error if it is missing. Page refreshes on routes like `/projects` work through `frontend/web/vercel.json` (Vercel) and `public/_redirects` (Netlify, Cloudflare Pages).
+3. Add the web app's final URL to the backend's `CORS_ORIGINS` and restart the backend.
 - Several API instances can run behind a load balancer: keys and jobs live in Postgres. An ingestion job runs on the instance that accepted it.

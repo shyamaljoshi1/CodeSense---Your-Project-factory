@@ -30,7 +30,6 @@ class LLMSettingsOut(BaseModel):
     model: str | None = None
     fast_model: str | None = None
     verified_at: datetime | None = None
-    server_fallback: bool = False          # true only when ALLOW_SERVER_LLM_KEY is on (local development)
     needs_reentry: bool = False            # a key is saved but cannot be decrypted (server secret changed)
     models: list[str] = []                 # filled by PUT (the models the key can use)
 
@@ -56,12 +55,11 @@ class LLMSettingsIn(BaseModel):
 
 
 def _out(row: UserLLMKey | None, models: list[str] | None = None) -> LLMSettingsOut:
-    fallback = byot.server_config() is not None
     if row is None:
-        return LLMSettingsOut(configured=False, server_fallback=fallback)
+        return LLMSettingsOut(configured=False)
     readable = byot.decrypt_key(row.key_encrypted) is not None
     return LLMSettingsOut(configured=readable, key_hint=row.key_hint, model=row.model, fast_model=row.fast_model,
-                          verified_at=row.verified_at, server_fallback=fallback, needs_reentry=not readable,
+                          verified_at=row.verified_at, needs_reentry=not readable,
                           models=models or [])
 
 

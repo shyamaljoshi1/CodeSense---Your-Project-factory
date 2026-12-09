@@ -49,8 +49,6 @@ async def lifespan(app: FastAPI):
     if not settings.KEY_ENCRYPTION_SECRET:
         log.warning("KEY_ENCRYPTION_SECRET is not set: users' Gemini keys are encrypted with a key derived "
                     "from JWT_SECRET. Set a dedicated secret before deploying.")
-    if settings.ALLOW_SERVER_LLM_KEY:
-        log.warning("ALLOW_SERVER_LLM_KEY=true: users without their own key use the server Gemini key")
     log.info("loading embedding model %s ...", settings.EMBED_MODEL)
     await asyncio.to_thread(warm_up)  # load before serving: no first-use import inside ingest threads
     log.info("embedding model ready")
@@ -62,7 +60,8 @@ app = FastAPI(title="CodeSense API", version="0.1.0",
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in get_settings().CORS_ORIGINS.split(",") if o.strip()],
+    # "https://x.vercel.app/" and "https://x.vercel.app" both work (browsers send the origin without a slash)
+    allow_origins=[o.strip().rstrip("/") for o in get_settings().CORS_ORIGINS.split(",") if o.strip()],
     allow_methods=["*"], allow_headers=["*"],
 )
 

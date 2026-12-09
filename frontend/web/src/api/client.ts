@@ -3,9 +3,10 @@ import type {
   LLMSettings, RepoImage, StatusOut, StreamEvent, TokenOut, UserOut,
 } from "./types";
 
-/** Backend origin. Empty in development (Vite proxies /api). Set VITE_API_BASE_URL when the web app and the API
- *  are deployed on different origins, e.g. https://api.codesense.example.com (that origin must be in CORS_ORIGINS). */
-export const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "").replace(/\/+$/, "");
+/** Backend URL, from VITE_API_BASE_URL only (frontend/web/.env, or the host's build settings), e.g.
+ *  http://localhost:8000 locally or https://codesense-api.onrender.com when deployed. vite.config.ts refuses to
+ *  start or build without it. The web app's own origin must be listed in the backend's CORS_ORIGINS. */
+export const API_BASE = String(import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
 
 const TOKEN_KEY = "cs-token";
 const EXP_KEY = "cs-token-exp";

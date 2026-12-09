@@ -30,7 +30,7 @@ export function LlmProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(LLM_KEY_EVENT, onKeyError);
   }, [refresh]);
 
-  const ready = !!settings && (settings.configured || settings.server_fallback);
+  const ready = !!settings?.configured;   // BYOT: AI features need the user's own saved key
   return <Ctx.Provider value={{ settings, loaded, ready, refresh, set: setSettings }}>{children}</Ctx.Provider>;
 }
 

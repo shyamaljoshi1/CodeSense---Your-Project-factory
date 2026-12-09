@@ -121,10 +121,10 @@ export function AppShell() {
           </Link>
           <div className="top-right">
             {llm.loaded && (
-              <Link to="/settings" className={`chip ${llm.settings?.configured ? "ok" : llm.ready ? "" : "bad"}`}
+              <Link to="/settings" className={`chip ${llm.settings?.configured ? "ok" : "bad"}`}
                 title={llm.settings?.configured ? `Gemini key ••••${llm.settings.key_hint} · ${llm.settings.model}` : "Add your Gemini API key"}>
                 <IconKey size={14} />
-                {llm.settings?.configured ? (llm.settings.model ?? "Gemini") : llm.ready ? "Server key" : "Add Gemini key"}
+                {llm.settings?.configured ? (llm.settings.model ?? "Gemini") : "Add Gemini key"}
               </Link>
             )}
             <ThemeToggle variant="icon" />

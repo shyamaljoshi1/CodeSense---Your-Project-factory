@@ -1,16 +1,21 @@
-"""Application settings, read from environment / .env (never hardcode secrets)."""
+"""Backend settings, read from environment variables or backend/.env (never hardcode secrets).
+
+Deployment: set the variables in your host's environment (see backend/.env.example). Locally: copy
+backend/.env.example to backend/.env. A .env in the repository root is still read for older setups;
+backend/.env wins over it, and real environment variables win over both."""
 import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDER_SECRETS = {"", "change-me", "change-me-to-a-long-random-string"}
+BACKEND_DIR = Path(__file__).resolve().parents[1]           # .../backend
+ENV_FILES = (BACKEND_DIR.parent / ".env", BACKEND_DIR / ".env")  # later file wins; works from any working dir
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=ENV_FILES, env_file_encoding="utf-8", extra="ignore")
 
     DATABASE_URL: str = ""  # Neon connection string (postgresql://...?sslmode=require)
 
@@ -20,10 +25,7 @@ class Settings(BaseSettings):
 
     # Google Gemini through its OpenAI-compatible endpoint (the openai SDK works unchanged)
     LLM_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    # BYOT: every user saves their own Gemini key in Settings (stored encrypted). The server key below is
-    # only used when ALLOW_SERVER_LLM_KEY=true (local development / eval runs); keep it off in deployment.
-    LLM_API_KEY: str = Field(default="", validation_alias=AliasChoices("GEMINI_API_KEY", "LLM_API_KEY"))
-    ALLOW_SERVER_LLM_KEY: bool = False
+    # BYOT: there is no server Gemini key. Every user saves their own key in Settings (stored encrypted).
     # Secret that encrypts users' Gemini keys at rest. Set a long random value in production and never
     # change it (changing it makes saved keys unreadable: users must enter them again). Empty: derived from JWT_SECRET.
     KEY_ENCRYPTION_SECRET: str = ""
@@ -52,7 +54,7 @@ class Settings(BaseSettings):
     VISION_MAX_SIDE: int = 1600
     CLONE_TIMEOUT_S: int = 180
 
-    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:8501"  # add your deployed web origin
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:4173"  # comma-separated; add your deployed web origin
 
     @property
     def sqlalchemy_url(self) -> str:

@@ -36,6 +36,5 @@ langgraph>=0.3
 # Static security analysis (never executes repo code)
 bandit>=1.7
 
-# UI + eval
-streamlit>=1.36
+# Evaluation runner (eval/run_eval.py)
 requests>=2.32

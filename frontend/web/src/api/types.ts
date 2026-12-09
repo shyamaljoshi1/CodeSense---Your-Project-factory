@@ -137,7 +137,6 @@ export interface LLMSettings {
   model: string | null;
   fast_model: string | null;
   verified_at: string | null;
-  server_fallback: boolean;
   needs_reentry: boolean;
   models: string[];
 }
