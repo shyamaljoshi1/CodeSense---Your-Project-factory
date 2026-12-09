@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/readme-assets/codesense-logo-dark.svg">
-  <img src=".github/readme-assets/codesense-logo-light.svg" alt="CodeSense" height="64">
-</picture>
+<img src=".github/readme-assets/codesense-logo.svg" alt="CodeSense" height="64">
 
 **Ask any GitHub repository a question. Get answers you can verify.**
 
@@ -218,24 +215,48 @@ Use the moon button to switch. Until you choose, it follows your system setting.
 ## How it works
 
 ```mermaid
-flowchart LR
-    UI["React UI (Vite)"] --> API["FastAPI + JWT"]
-    API --> F["Fetch<br/>git clone / safe unzip"]
-    F --> P["Parse + chunk<br/>ast · tree-sitter · headings · PyMuPDF"]
-    P --> I["Images<br/>Gemini vision → JSON text"]
-    P & I --> E["Embed<br/>bge-small-en-v1.5"]
-    E --> DB[("Postgres<br/>pgvector + full-text + code graph")]
-    API --> R["Retrieve<br/>vector + keyword → RRF"]
-    R --> DB
-    R --> A["Agent<br/>route → tools → evidence"]
-    A --> L["Gemini answer<br/>cites [n]"]
-    L --> V["Verify / abstain"] --> UI
+flowchart TB
+    UI["React web app<br/>Vite + TypeScript"] -->|"HTTPS + JWT"| API["FastAPI backend<br/>auth · projects · chat · analyze · tests · settings"]
+    API -.->|"decrypts per request"| KEY{{"Your own Gemini key<br/>(BYOT)"}}
+
+    API -->|"add project"| IDX
+    API -->|"chat"| ASK
+    API -->|"analyze · generate tests"| AN
+
+    subgraph IDX["Indexing: background job per project"]
+        direction TB
+        F["Fetch<br/>git clone or safe unzip"] --> P["Parse + chunk<br/>ast · tree-sitter · Markdown · PDF"]
+        P --> V["Diagrams<br/>Gemini vision → facts"]
+        P --> G["Code graph<br/>imports · calls"]
+        P --> E["Embed locally<br/>bge-small-en-v1.5"]
+    end
+
+    subgraph ASK["Chat: LangGraph agent"]
+        direction TB
+        GI["guard_input<br/>injection check"] --> RT["route<br/>question type"] --> ACT["act<br/>hybrid search · graph<br/>image facts · logs"] --> RF["reflect<br/>enough evidence?"] --> SY["synthesize<br/>Gemini cites [n]"] --> VF["verify<br/>citations or abstain"]
+    end
+
+    subgraph AN["Analyze + Generate tests"]
+        direction TB
+        A1["architecture check<br/>log root cause<br/>security · change impact"]
+        A2["pytest generation<br/>(never run)"]
+    end
+
+    KEY -.-> IDX
+    KEY -.-> ASK
+    KEY -.-> AN
+
+    IDX -->|"writes chunks, embeddings,<br/>code graph, image facts"| DB[("Postgres + pgvector<br/>users + encrypted keys · projects · chunks<br/>code graph · image facts · chats")]
+    ASK -->|"vector + full-text search → RRF"| DB
+    AN -->|"reads the same index"| DB
 ```
 
-1. **Ingest:** the repository is fetched (secrets and junk are skipped) and every file is split into chunks. Code gets one chunk per function, method or class (Python `ast`, tree-sitter for other languages), Markdown one per heading section, and PDFs one per page.
-2. **Images:** Gemini turns diagrams and screenshots into structured text (components, edges, visible labels) so they can be searched.
-3. **Index:** chunks are embedded locally with `bge-small-en-v1.5` and stored in Postgres with pgvector, full-text search and an import/call graph.
-4. **Answer:** vector and keyword search are combined, and the agent picks tools by question type (flow, impact, logs, security, diagrams). Gemini answers only from the evidence, and a verifier checks every citation or abstains.
+1. **Add a project:** the repository is fetched in a background job, with secrets and junk skipped. Each file is split into chunks: one per function, method or class for code, one per heading section for Markdown, one per page for PDFs. Imports, calls and base classes go into a code graph.
+2. **Images:** Gemini, using your own key, turns diagrams and screenshots into structured facts (components, edges, visible labels) so they can be searched and linked to code.
+3. **Index:** chunks are embedded locally with `bge-small-en-v1.5`; no data leaves your server for this step. They are stored in Postgres with pgvector, full-text search and the code graph.
+4. **Chat:** a LangGraph agent checks the question for prompt injection, routes it by type (flow, impact, logs, security, diagrams), and runs the matching tools: hybrid search, callers and callees, image facts, log mapping. Gemini answers only from the evidence, and a verifier checks every citation or abstains.
+5. **Analyze and Generate tests:** fixed tool sequences over the same index, with one Gemini call for the narrative or the tests. Generated tests are never run.
+6. **Accounts and keys:** passwords are hashed with Argon2, sessions use JWT, and each user's Gemini key is encrypted in Postgres. The server has no Gemini key of its own. Deleting a project removes all of its rows and files.
 
 **Stack:** FastAPI · React 18 + Vite + TypeScript · Postgres + pgvector (Neon) · Google Gemini · sentence-transformers · tree-sitter · LangGraph.
 
