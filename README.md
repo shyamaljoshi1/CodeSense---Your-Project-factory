@@ -7,12 +7,12 @@
 CodeSense indexes a repository (code, docs, configs, PDFs and diagrams) and answers engineering questions.
 Every claim links to the exact file and line, PDF page or image it came from.
 
-![Visitors](https://visitor-badge.laobi.icu/badge?page_id=shyamaljoshi1.hcl-tech-hackathon&left_text=visitors)
+![Visitors](https://visitor-badge.laobi.icu/badge?page_id=shyamaljoshi1.CodeSense---Your-Project-factory&left_text=visitors)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![Node](https://img.shields.io/badge/node-18%2B-339933)
-[![Stars](https://img.shields.io/github/stars/shyamaljoshi1/hcl-tech-hackathon?style=social)](https://github.com/shyamaljoshi1/hcl-tech-hackathon/stargazers)
-[![Forks](https://img.shields.io/github/forks/shyamaljoshi1/hcl-tech-hackathon?style=social)](https://github.com/shyamaljoshi1/hcl-tech-hackathon/network/members)
+[![Stars](https://img.shields.io/github/stars/shyamaljoshi1/CodeSense---Your-Project-factory?style=social)](https://github.com/shyamaljoshi1/CodeSense---Your-Project-factory/stargazers)
+[![Forks](https://img.shields.io/github/forks/shyamaljoshi1/CodeSense---Your-Project-factory?style=social)](https://github.com/shyamaljoshi1/CodeSense---Your-Project-factory/network/members)
 
 <img src=".github/readme-assets/screenshots/landing-hero.png" alt="CodeSense landing page" width="900">
 
@@ -29,6 +29,7 @@ Every claim links to the exact file and line, PDF page or image it came from.
 - [Configuration](#configuration)
 - [Running your own server](#running-your-own-server)
 - [Evaluation](#evaluation)
+- [Team](#team)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -60,7 +61,7 @@ It understands Python and about 26 other languages (TypeScript, JavaScript, Java
 
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/shyamaljoshi1/hcl-tech-hackathon.git codesense
+git clone https://github.com/shyamaljoshi1/CodeSense---Your-Project-factory.git codesense
 cd codesense
 ```
 
@@ -214,42 +215,7 @@ Use the moon button to switch. Until you choose, it follows your system setting.
 
 ## How it works
 
-```mermaid
-flowchart TB
-    UI["React web app<br/>Vite + TypeScript"] -->|"HTTPS + JWT"| API["FastAPI backend<br/>auth · projects · chat · analyze · tests · settings"]
-    API -.->|"decrypts per request"| KEY{{"Your own Gemini key<br/>(BYOT)"}}
-
-    API -->|"add project"| IDX
-    API -->|"chat"| ASK
-    API -->|"analyze · generate tests"| AN
-
-    subgraph IDX["Indexing: background job per project"]
-        direction TB
-        F["Fetch<br/>git clone or safe unzip"] --> P["Parse + chunk<br/>ast · tree-sitter · Markdown · PDF"]
-        P --> V["Diagrams<br/>Gemini vision → facts"]
-        P --> G["Code graph<br/>imports · calls"]
-        P --> E["Embed locally<br/>bge-small-en-v1.5"]
-    end
-
-    subgraph ASK["Chat: LangGraph agent"]
-        direction TB
-        GI["guard_input<br/>injection check"] --> RT["route<br/>question type"] --> ACT["act<br/>hybrid search · graph<br/>image facts · logs"] --> RF["reflect<br/>enough evidence?"] --> SY["synthesize<br/>Gemini cites [n]"] --> VF["verify<br/>citations or abstain"]
-    end
-
-    subgraph AN["Analyze + Generate tests"]
-        direction TB
-        A1["architecture check<br/>log root cause<br/>security · change impact"]
-        A2["pytest generation<br/>(never run)"]
-    end
-
-    KEY -.-> IDX
-    KEY -.-> ASK
-    KEY -.-> AN
-
-    IDX -->|"writes chunks, embeddings,<br/>code graph, image facts"| DB[("Postgres + pgvector<br/>users + encrypted keys · projects · chunks<br/>code graph · image facts · chats")]
-    ASK -->|"vector + full-text search → RRF"| DB
-    AN -->|"reads the same index"| DB
-```
+<img src=".github/readme-assets/architecture.jpg" alt="CodeSense system architecture: React web app, FastAPI backend, indexing job, LangGraph chat agent, analyze and test generation, Postgres + pgvector, bring-your-own Gemini key" width="100%">
 
 1. **Add a project:** the repository is fetched in a background job, with secrets and junk skipped. Each file is split into chunks: one per function, method or class for code, one per heading section for Markdown, one per page for PDFs. Imports, calls and base classes go into a code graph.
 2. **Images:** Gemini, using your own key, turns diagrams and screenshots into structured facts (components, edges, visible labels) so they can be searched and linked to code.
@@ -327,13 +293,26 @@ python eval/run_eval.py --email <email> --password <pw> --repo-id <id> --injecti
 
 ---
 
+## Team
+CodeSense was built by:
+
+<table>
+  <tr>
+    <td align="center"><a href="https://github.com/shyamaljoshi1"><img src="https://github.com/shyamaljoshi1.png?size=100" width="80" alt=""><br><b>@shyamaljoshi1</b></a></td>
+    <td align="center"><a href="https://github.com/nishantchourasia"><img src="https://github.com/nishantchourasia.png?size=100" width="80" alt=""><br><b>@nishantchourasia</b></a></td>
+    <td align="center"><a href="https://github.com/shreeval2933"><img src="https://github.com/shreeval2933.png?size=100" width="80" alt=""><br><b>@shreeval2933</b></a></td>
+  </tr>
+</table>
+
+---
+
 ## Contributing
 Contributions are welcome.
 1. Fork the repository and create a branch: `git checkout -b my-change`.
 2. Make your change, then run `pytest -q` (plus `npm run typecheck` in `frontend/web` for UI changes).
 3. Open a pull request that explains what changed and why.
 
-Found a bug or have an idea? [Open an issue](https://github.com/shyamaljoshi1/hcl-tech-hackathon/issues).
+Found a bug or have an idea? [Open an issue](https://github.com/shyamaljoshi1/CodeSense---Your-Project-factory/issues).
 Never commit `.env` files or API keys.
 
 ## License
